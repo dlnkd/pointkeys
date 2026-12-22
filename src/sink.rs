@@ -130,6 +130,23 @@ fn same_before(a: &str, b: &str, lines: bool) -> bool {
     (a.ends_with(b) || b.ends_with(a)) && (a.is_empty() == b.is_empty() || lines && (a.ends_with('\n') || b.ends_with('\n')))
 }
 
+/// Firefox 162 reports twice about a replacement before it shows it: the
+/// old text with the cursor behind the old word, and then that text with
+/// the cursor further on, the line below, or the same report again. KWin
+/// sends every report several times, so the last of these can't be seen.
+#[derive(Default, PartialEq)]
+enum Echo {
+    #[default]
+    Unseen,
+    /// The first of the two came. The second can only be about our line
+    /// or a few characters into another (see `second_report`).
+    Half,
+    /// Both came. If we send nothing more, an unexplained report is only
+    /// about the replacement if it is about its line: Firefox sometimes
+    /// still reports the steps. Otherwise the cursor moved.
+    Done,
+}
+
 #[derive(Default)]
 struct Focus {
     seen_reset: bool,
@@ -147,6 +164,12 @@ struct Focus {
     cut: Option<String>,
     /// It did so in this field.
     ahead: bool,
+    /// How much the app has reported about a replacement that it hasn't
+    /// shown yet (see `Echo`).
+    echo: Echo,
+    /// The line of that replacement up to its word. A later report that
+    /// starts with it is still about that line.
+    echo_line: String,
     /// A report in this field lacked something we had sent before it.
     late: bool,
     use_keys: bool,
@@ -546,6 +569,18 @@ impl Focus {
                 self.keys = 0;
             }
             place = answer.cursor.unwrap_or(place);
+            if self.unanswered.len() == 1 && matches!(self.unanswered.front(), Some(Edit::Replace { .. })) {
+                // Only the replacement is left, and this text doesn't show it.
+                if self.echo == Echo::Unseen
+                    && let Some(Edit::Replace { delete, .. }) = self.unanswered.front()
+                {
+                    let line = text.get(..place).and_then(|before| before.strip_suffix(delete.as_str()));
+                    self.echo_line = line.unwrap_or_default().to_owned();
+                    self.echo = Echo::Half;
+                } else {
+                    self.echo = Echo::Done;
+                }
+            }
             self.ahead |= place != cursor as usize;
             self.late |= answer.cursor.is_some() && !self.unanswered.is_empty();
             self.ignored = None;
@@ -557,12 +592,29 @@ impl Focus {
             // answer to something we sent.
             self.ran_on = ran_on;
             self.ignored = Some((text, cursor));
+            if self.echo == Echo::Half {
+                self.echo = Echo::Done;
+            }
             return false;
         } else {
             self.ignored = None;
             (place, pending) = self.find_place(&text, place, since_report);
+            // A replacement may come in steps, but not after both of
+            // Firefox's reports about it, if we sent nothing since.
+            // Without a start of the line to go by, any report may be.
+            let in_steps = since_report > 0
+                || self.echo_line.is_empty()
+                || text.starts_with(self.echo_line.as_str())
+                || match self.echo {
+                    Echo::Unseen => true,
+                    Echo::Half => self.second_report(&text, cursor as usize),
+                    Echo::Done => false,
+                };
+            if self.echo == Echo::Half {
+                self.echo = Echo::Done;
+            }
             // The last letter alone could belong to an earlier word.
-            !self.predictable_insert() && self.accept_unknown(&text, place)
+            !self.predictable_insert() && self.accept_unknown(&text, place, in_steps)
         };
         // A selection may have changed even when its cursor end stayed put.
         let elsewhere = changed && (!ours || cursor != anchor);
@@ -580,11 +632,22 @@ impl Focus {
         elsewhere
     }
 
+    /// Whether an unexplained report can be Firefox's second one about the
+    /// replacement we sent (see `Echo`), if that is about another line: the
+    /// one that the cursor runs into from the end of ours. It is less far in
+    /// it than the new text is long.
+    fn second_report(&self, text: &str, cursor: usize) -> bool {
+        let Some(Edit::Replace { text: inserted, .. }) = self.unanswered.front() else { return false };
+        let Some(after) = self.text.as_deref().and_then(|t| t.get(self.cursor..)) else { return false };
+        let rest = after.split('\n').next().unwrap_or_default();
+        text.get(..cursor).map(utf16_len).is_some_and(|cursor| cursor > 0 && cursor < utf16_len(inserted) - utf16_len(rest))
+    }
+
     /// A report that the edits we sent can't explain whole. Firefox can
     /// change the surrounding-text window mid-edit, and the effect of some
     /// keys can't be known. Returns whether it may still answer one of them.
     /// `place` is where the text has our cursor (see `find_place`).
-    fn accept_unknown(&mut self, text: &str, place: usize) -> bool {
+    fn accept_unknown(&mut self, text: &str, place: usize, in_steps: bool) -> bool {
         let shown = text.get(..place).and_then(|before| {
             self.unanswered.iter().position(|edit| match edit {
                 Edit::Insert(sent) | Edit::Replace { text: sent, .. } => before.ends_with(sent.as_str()),
@@ -597,7 +660,7 @@ impl Focus {
                 self.keys = 0;
                 true
             }
-            (None, Some(Edit::Replace { .. })) => true,
+            (None, Some(Edit::Replace { .. })) => in_steps,
             (None, Some(Edit::Backspace | Edit::Keys)) => {
                 self.answered(1);
                 true
@@ -701,6 +764,10 @@ impl Focus {
             let discard = if self.keys > 0 && self.before_keys > 0 { self.before_keys } else { self.unanswered.len() };
             self.answered(discard);
             self.since_report = self.since_report.min(self.unanswered.len());
+        }
+        if matches!(edit, Edit::Replace { .. }) {
+            self.echo = Echo::Unseen;
+            self.echo_line.clear();
         }
         self.unanswered.push_back(edit);
         self.since_report += 1;
@@ -1612,6 +1679,60 @@ mod tests {
             assert!(f.surrounding_text(format!("ab I'll {right}"), 2, 2));
             assert_eq!(f.replace_plan(" "), Replace::InsertOnly);
         }
+    }
+
+    #[test]
+    fn a_click_on_another_line_after_a_correction_is_a_move() {
+        // Text behind the cursor: the second report has the cursor further
+        // on. At the end of the text: the first one comes again, which
+        // can't be seen. A line below: that line is reported.
+        for (right, second, click) in [(" next", ("ab ill next", 11), 1), ("", ("ab ill", 6), 6), ("", ("Next line", 4), 1)] {
+            let mut f = Focus::default();
+            let mut firefox = Firefox::new(&mut f, "ab ", right);
+            for letter in ["i", "l", "l"] {
+                assert!(!firefox.types(&mut f, letter));
+            }
+            f.sent(Edit::Replace { delete: "ill".into(), text: "I'll ".into() });
+            assert!(!f.surrounding_text(format!("ab ill{right}"), 6, 6));
+            assert!(!f.surrounding_text(second.0.into(), second.1, second.1), "{second:?}");
+            assert!(!f.moved);
+            // A click in "Max is here", the line above.
+            assert!(f.surrounding_text("Max is here".into(), click, click), "{second:?}");
+            assert!(f.moved);
+            assert!(f.unanswered.is_empty());
+        }
+    }
+
+    #[test]
+    fn late_reports_of_a_correction_are_not_a_move() {
+        // After the line below, Firefox sometimes still reports the steps.
+        let mut f = Focus::default();
+        let mut firefox = Firefox::new(&mut f, "ab ", "");
+        for letter in ["i", "l", "l"] {
+            assert!(!firefox.types(&mut f, letter));
+        }
+        f.sent(Edit::Replace { delete: "ill".into(), text: "I'll ".into() });
+        assert!(!f.surrounding_text("ab ill".into(), 6, 6));
+        assert!(!f.surrounding_text("Next line".into(), 4, 4));
+        assert!(!f.surrounding_text("ab ".into(), 3, 3));
+        assert!(!f.surrounding_text("ab I'll ".into(), 8, 8));
+        assert!(!f.moved);
+        assert_eq!(f.replace_plan(" "), Replace::InputMethod);
+    }
+
+    #[test]
+    fn the_report_after_the_next_key_is_not_a_move() {
+        let mut f = Focus::default();
+        let mut firefox = Firefox::new(&mut f, "ab ", "");
+        for letter in ["i", "l", "l"] {
+            assert!(!firefox.types(&mut f, letter));
+        }
+        f.sent(Edit::Replace { delete: "ill".into(), text: "I'll ".into() });
+        assert!(!f.surrounding_text("ab ill".into(), 6, 6));
+        assert!(!f.surrounding_text("Next line".into(), 4, 4));
+        f.sent(insert("be "));
+        assert!(!f.surrounding_text("ab I'll \nNext line".into(), 11, 11));
+        assert!(!f.moved);
     }
 
     #[test]

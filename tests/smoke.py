@@ -926,6 +926,25 @@ def run_checks(binary, data):
                         expected = [("text", "be ")] if mode == "same word" else []
                     check(f"After a correction before {right!r}, {mode}, {key}", t.events, expected)
 
+    # After both of Firefox's reports about a correction, a click on another
+    # line shows only that line. The old suggestions don't belong there. The
+    # second report: the cursor further on, the first again (which KWin's
+    # repeats hide, so only a click further into the line shows), or the
+    # line below.
+    for right, second, clicked in ((" next", ("ab ill next", 11), 1), ("", ("ab ill", 6), 6), ("", ("Next line", 4), 1)):
+        for key in (0, "."):
+            with app() as t:
+                firefox = Firefox(t, "ab ", right)
+                firefox.type("ill")
+                t.click(0)
+                t.report("ab ill" + right, 6)
+                t.report(*second)
+                t.report("Max is here", clicked)
+                t.events.clear()
+                t.click(key)
+                expected = [("text", ".")] if key == "." else []
+                check(f"A click on another line after a correction, {second[0]!r}, {key}", t.events, expected)
+
     # A client can trim the start of the surrounding text it sends.
     # The two cursor positions both end in "ill" in the new window.
     for backspace in [False, True]:
