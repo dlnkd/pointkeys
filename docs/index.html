@@ -288,10 +288,10 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
   }
   .key-btn:hover { background: var(--key-hi); }
-  /* Keep the full release command visible on small screens. Visual
+  /* Wrap long commands in every install tab and the FAQ. Visual
      wrapping leaves the copied shell commands unchanged. */
-  #p-release pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  @media (max-width: 520px) { #p-release pre { padding-inline: 14px; font-size: .86rem; } }
+  .code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 520px) { .code pre { padding-inline: 14px; font-size: .86rem; } }
   .code-bar .key-btn { margin-left: auto; }
   :not(pre) > code { background: rgba(0,0,0,.08); padding: .1em .35em; border-radius: 3px; }
   .install :not(pre) > code { background: rgba(0,0,0,.25); }
