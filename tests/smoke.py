@@ -871,6 +871,29 @@ def run_checks(binary, data):
                 firefox.click(0, "lo ")
                 check(f"After a suggestion before {right!r}, {key}", firefox.result(key), expected)
 
+    # Firefox 162 can still show the old word twice after the correction,
+    # advancing its cursor by the full length of "I'll " on the second report.
+    # A real cursor move, a selection or a different offset ends the chain.
+    for right, ahead in ((" next", 11), ("🙂 next", 13)):
+        for mode in ("same word", "short", "click", "selection"):
+            for key in (0, "."):
+                with app() as t:
+                    firefox = Firefox(t, "ab ", right)
+                    firefox.type("ill")
+                    t.click(0)
+                    old = "ab ill" + right
+                    t.report(old, 6)
+                    t.report(old, ahead - 1 if mode == "short" else ahead, 6 if mode == "selection" else None)
+                    if mode == "click":
+                        t.report("ab I'll " + right, 2)
+                    t.events.clear()
+                    t.click(key)
+                    if key == ".":
+                        expected = ([("delete", -1, 1)] if mode == "same word" else []) + [("text", ".")]
+                    else:
+                        expected = [("text", "be ")] if mode == "same word" else []
+                    check(f"After a correction before {right!r}, {mode}, {key}", t.events, expected)
+
     # A client can trim the start of the surrounding text it sends.
     # The two cursor positions both end in "ill" in the new window.
     for backspace in [False, True]:

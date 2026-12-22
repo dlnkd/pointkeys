@@ -278,6 +278,13 @@ impl Focus {
         }
         let previous = self.text.as_deref()?;
         let (before, after) = previous.split_at_checked(self.cursor)?;
+        // Firefox can first report the word being corrected at its end,
+        // then the very same text with the cursor ahead by the full
+        // insertion. Neither position includes the deletion yet. A click
+        // after the correction shows the changed text instead.
+        if self.ahead && self.ignored.is_none() && text == previous && self.correction_echo(before, cursor) {
+            return Some(Answer { answered: 0, deleted: false, cursor: Some(self.cursor) });
+        }
         let (steps, complete) = self.steps(before);
         let reported = text.strip_suffix(after);
         for (i, step) in steps.iter().enumerate() {
@@ -338,6 +345,22 @@ impl Focus {
             return None;
         };
         Some(Answer { answered: self.unanswered.len(), deleted: false, cursor: (cursor == expected).then_some(cursor) })
+    }
+
+    /// A lone pending word correction, with the original word still
+    /// present. Require the full distance, even at the end of the line.
+    fn correction_echo(&self, before: &str, cursor: usize) -> bool {
+        let Some(Edit::Replace { delete, text }) = self.unanswered.front() else { return false };
+        self.unanswered.len() == 1
+            && self.reported.0 as usize == self.cursor
+            && !delete.trim().is_empty()
+            && text.ends_with(' ')
+            && before.ends_with(delete.as_str())
+            && self
+                .text
+                .as_deref()
+                .and_then(|line| line.get(self.cursor..cursor))
+                .is_some_and(|passed| utf16_len(passed) == utf16_len(text))
     }
 
     /// Where the cursor of the first of `steps` is in `text`, if that shows
@@ -1559,6 +1582,33 @@ mod tests {
             f.sent(insert("l"));
             assert_eq!(f.surrounding_text("local l".into(), pos, pos), pos != 7);
             assert!(f.unanswered.is_empty() && f.keys == 0);
+        }
+    }
+
+    #[test]
+    fn firefox_repeats_the_old_word_with_the_full_insertion_offset() {
+        for right in [" next", "école", "🙂 next"] {
+            let mut f = Focus::default();
+            let mut firefox = Firefox::new(&mut f, "ab ", right);
+            for letter in ["i", "l", "l"] {
+                assert!(!firefox.types(&mut f, letter));
+            }
+            f.sent(Edit::Replace { delete: "ill".into(), text: "I'll ".into() });
+            let old = format!("ab ill{right}");
+            assert!(!f.surrounding_text(old.clone(), 6, 6));
+            let ahead = if right.starts_with('🙂') {
+                13
+            } else if right.starts_with('é') {
+                12
+            } else {
+                11
+            };
+            assert!(!f.surrounding_text(old, ahead, ahead));
+            assert_eq!(f.expected_before().as_deref(), Some("ab I'll "));
+            assert_eq!(f.replace_plan(" "), Replace::InputMethod);
+            assert_eq!(f.delete_len(" "), 1);
+            assert!(f.surrounding_text(format!("ab I'll {right}"), 2, 2));
+            assert_eq!(f.replace_plan(" "), Replace::InsertOnly);
         }
     }
 
