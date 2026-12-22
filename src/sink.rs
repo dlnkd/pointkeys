@@ -503,9 +503,11 @@ impl Focus {
                 let at_end = cursor == utf16_len(text) && text == line;
                 same_after(text, line, true) && (cursor == moved - utf16_len(head) || at_end)
             });
-            // Or we don't know that line yet, but the cursor can't be further
-            // in it than it got behind our line and the line break.
-            known || cursor > 0 && cursor < moved - utf16_len(after)
+            // Only a single completion can justify inferring an unseen
+            // line from its offset. A batch of individual letters can
+            // span an unrelated cursor move. A correction can still be
+            // waiting for its deletion. Neither proves where we are.
+            known || sent == 1 && matches!(edit, Edit::Insert(_)) && cursor > 0 && cursor < moved - utf16_len(after)
         })
     }
 
@@ -1710,6 +1712,23 @@ mod tests {
         assert_eq!(f.expected_before(), Some(format!("{line}bbbbc")));
         assert!(!f.surrounding_text(format!("{line}bbbbc"), 66, 66));
         assert!(f.unanswered.is_empty());
+    }
+
+    #[test]
+    fn separate_letters_cannot_identify_an_unseen_line_by_distance() {
+        let mut f = Focus::default();
+        f.surrounding_text("ab )".into(), 3, 3);
+        f.sent(insert("i"));
+        f.surrounding_text("ab )".into(), 4, 4);
+        for ch in ["s", " ", "i", "l", "l"] {
+            f.sent(insert(ch));
+        }
+        assert!(!f.surrounding_text("Max is here".into(), 3, 3));
+        assert!(f.uncertain());
+        assert_eq!(f.replace_plan("ill"), Replace::Cancel);
+        assert!(!f.surrounding_text("ab is ill)".into(), 9, 9));
+        assert!(!f.uncertain());
+        assert_eq!(f.replace_plan("ill"), Replace::InputMethod);
     }
 
     #[test]

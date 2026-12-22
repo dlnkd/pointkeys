@@ -762,6 +762,38 @@ def run_checks(binary, data):
                     expected = [("text", "to ")] if confirmed else []
                 check(f"After hello, key {key}, line confirmed {confirmed}", t.events, expected)
 
+    # A short cursor offset does not prove that the reported line follows
+    # ours. A whole batch of separate keys can still be waiting for a reply.
+    for word, result in (("ill", corrected), ("hel", [("text", "lo ")])):
+        for mode in ("unrelated", "repeated", "confirmed"):
+            with app() as t:
+                t.focus("ab )", 3)
+                t.click("i")
+                t.report("ab )", 4)
+                t.type("s " + word, echo=False)
+                t.report("Max is here", 3)
+                if mode == "repeated":
+                    t.report("Max is here", 3)
+                if mode == "confirmed":
+                    t.report("ab is " + word + ")", 9)
+                t.events.clear()
+                t.click(0)
+                check(f"Five delayed keys, {word}, {mode}", t.events, result if mode == "confirmed" else [])
+
+    for key in (0, "."):
+        with app() as t:
+            firefox_left = "ab "
+            t.focus("ab )", 3)
+            for letter in "ill":
+                t.click(letter)
+                t.report(firefox_left + ")", len(firefox_left) + 1)
+                firefox_left += letter
+            t.click(0)
+            t.report("Max is here", 3)
+            t.events.clear()
+            t.click(key)
+            check(f"Unconfirmed correction on another line, {key}", t.events, [("text", ".")] if key == "." else [])
+
     # Both edges move and each of the first two reports is a character
     # behind. The last one may combine the last edit with a real click.
     for moved in (False, True):
