@@ -945,6 +945,51 @@ def run_checks(binary, data):
                 expected = [("text", ".")] if key == "." else []
                 check(f"A click on another line after a correction, {second[0]!r}, {key}", t.events, expected)
 
+    # KWin may deliver only the two old-word reports before a click.
+    # Another line can start the same way or contain either word. Never
+    # take the character at the new cursor for the automatic space.
+    for left, right, other, clicked in (
+        ("", " next", "I feel ill today", 10),
+        ("- ", " next", "- ill today", 5),
+        ("- ", " next", "- ill next week", 5),
+        ("- ", " next", "- ill next", 5),
+        ("- ", " next", "- ill next", 2),
+        ("- ", " next", "- ill next", 10),
+        ("- ", " next", None, None),
+        ("- ", " next", "-  next", 2),
+        ("ab ", " next", "Max I'll go", 9),
+        ("ab ", "", "Max is here", 1),
+        ("ab ", "", "ill here", 3),
+        ("ab ", "", "Max is here", 4),
+        ("ab ", ")", "Max is here", 1),
+    ):
+        for key in (0, "."):
+            with app() as t:
+                firefox = Firefox(t, left, right)
+                firefox.type("ill")
+                t.events.clear()
+                t.click(0)
+                assert t.events == [("delete", -3, 3), ("text", "I'll ")]
+                old = left + "ill" + right
+                end = len(left) + 3
+                ahead = end + 5 if len(right) >= 5 else end
+                for line, pos in ((old, end), (old, ahead), (other, clicked)):
+                    if line is None:
+                        break  # Control without a click.
+                    # Two copies with content_type follow the first report.
+                    for copy in range(3):
+                        t.send(t.ctx, 0, line, pos, pos)
+                        if copy:
+                            t.send(t.ctx, 2, 0, 0)
+                        t.send(t.ctx, 4, 9)
+                    t.run(0.045)
+                t.events.clear()
+                t.click(key)
+                expected = [("text", ".")] if key == "." else []
+                if other is None:
+                    expected = [("delete", -1, 1), ("text", ".")] if key == "." else [("text", "be ")]
+                check(f"After correction before {right!r}, target {other!r} at {clicked}, key {key}", t.events, expected)
+
     # A client can trim the start of the surrounding text it sends.
     # The two cursor positions both end in "ill" in the new window.
     for backspace in [False, True]:
