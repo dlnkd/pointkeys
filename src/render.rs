@@ -122,6 +122,10 @@ fn find_font_with(ch: char, tried: &[OtherFont]) -> Option<OtherFont> {
     })
 }
 
+/// More glyphs than a font for the interface has: Noto Sans has 3,300 and
+/// DejaVu Sans 6,300, a Korean font 20,000 or more.
+const MANY_GLYPHS: u16 = 10_000;
+
 /// Try the system's preferred UI fonts in order. A readable font file
 /// may still use a format that fontdue cannot decode.
 fn find_font() -> Option<Font> {
@@ -138,13 +142,27 @@ fn find_font() -> Option<Font> {
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
-    // After the first match, fontconfig's list goes on to fonts for other
-    // scripts (Noto Sans Arabic has digits but no letters): skip those.
-    paths.lines().chain(fallbacks).find_map(|path| {
-        let bytes = std::fs::read(path).ok()?;
-        let font = Font::from_bytes(bytes, FontSettings::default()).ok()?;
-        "aA".chars().all(|c| font.lookup_glyph_index(c) != 0).then_some(font)
-    })
+    // A system set to Chinese, Japanese or Korean lists its own font first,
+    // and that has the Latin letters too. But fontdue reads every glyph of a
+    // font: Noto Sans CJK's 65,000 take 320 MB of memory and half a second.
+    // Keep such a font for when no other will do: what it alone has is drawn
+    // from its outlines (see `OtherFont`).
+    let mut large = None;
+    for path in paths.lines().chain(fallbacks) {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
+        // After the first match, fontconfig's list goes on to fonts for other
+        // scripts (Noto Sans Arabic has digits but no letters): skip those.
+        if !"aA".chars().all(|c| face.glyph_index(c).is_some()) {
+            continue;
+        }
+        if face.number_of_glyphs() > MANY_GLYPHS {
+            large.get_or_insert(bytes);
+        } else if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+            return Some(font);
+        }
+    }
+    Font::from_bytes(large?, FontSettings::default()).ok()
 }
 
 impl Renderer {
