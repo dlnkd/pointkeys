@@ -124,7 +124,7 @@ Then run `./install/install.sh` in the source folder. It builds the program firs
 
 KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. PointKeys works best in that slot, but it doesn't need it:
 
-- **If the slot is empty** (None), still has your distribution's default, or already has PointKeys, `install.sh` puts PointKeys there. KWin then starts PointKeys when you log in and restarts it if it crashes. After `pointkeys --quit`, it stays closed until you log out and back in.
+- **If the slot is empty** (None), still has your distribution's default, or already has PointKeys, `install.sh` puts PointKeys there. KWin then starts PointKeys when you log in and restarts it if it crashes. After **Quit** in the tray menu or `pointkeys --quit`, it stays closed until you start it again, from the application menu or with `pointkeys --show`, or log in again.
 - **If you chose something else for the slot**, such as Fcitx5 or Maliit, `install.sh` leaves it alone. PointKeys then starts at login from `~/.config/autostart` and types everything as key presses.
 - To keep the slot free even when it's empty, run `./install/install.sh --no-input-method`.
 
@@ -181,7 +181,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
 | `src/uinput.rs` | Virtual keyboard device through `/dev/uinput`. If it can't be opened, it tries again when a key needs it |
 | `src/tray.rs` | Tray icon and menu; About dialog (with kdialog) |
-| `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; sends notifications |
+| `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; sends notifications; has KWin start a copy that was started by hand |
 | `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--quit` |
 | `src/config.rs` | Settings file |
 | `data/words.txt` | Word list with frequencies, for suggestions |

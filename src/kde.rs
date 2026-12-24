@@ -1,6 +1,10 @@
 //! Desktop state over D-Bus: the active keyboard layout (KDE's org.kde.keyboard;
 //! an unfocused client never receives the layout group on wl_keyboard) and the
-//! light/dark preference and the KDE colour scheme (xdg-desktop-portal).
+//! light/dark preference and the KDE colour scheme (xdg-desktop-portal). And
+//! KWin's virtual keyboard setting, to have KWin start a copy started by hand.
+
+use std::process::Command;
+use std::time::Duration;
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
@@ -9,6 +13,76 @@ use crate::theme::{self, Scheme};
 
 /// The portal exposes kdeglobals' colour groups as these namespaces.
 const COLORS_PREFIX: &str = "org.kde.kdeglobals.Colors:";
+
+/// How long KWin's copy may take to start before this one carries on.
+const KWIN_START: Duration = Duration::from_secs(3);
+
+/// For a copy started by hand, with none running: from the application menu,
+/// a shortcut or a terminal, after Quit. KWin gives its input method only to
+/// the copy that it starts itself, and it starts none after Quit until the
+/// next login. So this copy would type everything as key presses, learn
+/// nothing, and never open by itself or on the lock screen, with nothing to
+/// tell the user why.
+///
+/// If KWin's virtual keyboard is this very program, have KWin start it. KWin
+/// starts its input method when the setting changes, so take the setting
+/// away for a moment and put it back, as install.sh does. Returns whether
+/// KWin's copy now runs (and shows, if `show`): if not, this one carries on.
+pub fn start_as_input_method(show: bool) -> bool {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    // Another desktop can have a kwinrc left from Plasma, but no KWin to read it.
+    if var("WAYLAND_DISPLAY").is_empty() || !var("XDG_CURRENT_DESKTOP").split(':').any(|desktop| desktop == "KDE") {
+        return false;
+    }
+    let setting = |key: &str| {
+        let read = Command::new("kreadconfig6").args(["--file", "kwinrc", "--group", "Wayland", "--key", key]).output().ok()?;
+        read.status.success().then(|| String::from_utf8_lossy(&read.stdout).trim().to_owned())
+    };
+    let set = |desktop_file: &str| {
+        let options = ["--notify", "--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod", desktop_file];
+        Command::new("kwriteconfig6").args(options).status().is_ok_and(|status| status.success())
+    };
+    let Some(desktop_file) = setting("InputMethod").filter(|file| runs_this_program(file)) else { return false };
+    // Turned off: KWin then starts nothing. Plasma 6.8 has no such switch
+    // any more and starts it whatever this says, so only a plain "false"
+    // counts: a package's install never wrote the key.
+    if setting("VirtualKeyboardEnabled").as_deref() == Some("false") || !set("") {
+        return false;
+    }
+    // KWin has to see the setting gone before it is back (see install.sh).
+    std::thread::sleep(Duration::from_secs(1));
+    if !set(&desktop_file) && !set(&desktop_file) {
+        eprintln!(
+            "pointkeys: couldn't put KWin's virtual keyboard setting back: choose PointKeys in System Settings > Keyboard > Virtual Keyboard"
+        );
+        return false;
+    }
+    let step = Duration::from_millis(20);
+    let started = (0..KWIN_START.as_millis() / step.as_millis()).any(|_| {
+        std::thread::sleep(step);
+        crate::ipc::running()
+    });
+    if started && show {
+        // KWin's copy shows as it was left, which may be hidden.
+        let _ = crate::ipc::send("show");
+    }
+    started
+}
+
+/// Whether the desktop file at `path` starts this very program. KWin's
+/// setting can also name another keyboard or input method, or another copy
+/// of PointKeys: a package's, when this is a build in a home folder.
+fn runs_this_program(path: &str) -> bool {
+    let Ok(this) = std::env::current_exe().and_then(std::fs::canonicalize) else { return false };
+    let runs = |text: String| exec_words(&text).any(|word| std::fs::canonicalize(word).is_ok_and(|program| program == this));
+    std::fs::read_to_string(path).is_ok_and(runs)
+}
+
+/// The words of a desktop file's Exec lines: the program and its options,
+/// and what an edit put before them (`env` and a variable, say).
+fn exec_words(desktop_file: &str) -> impl Iterator<Item = &str> {
+    desktop_file.lines().filter_map(|line| line.strip_prefix("Exec=")).flat_map(|exec| exec.split([' ', '\t', '"']))
+}
 
 /// Follow KDE's active layout group. At login KWin starts the input method
 /// before kded provides org.kde.keyboard, and kded can restart: so, like the

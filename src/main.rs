@@ -102,6 +102,9 @@ fn main() {
     // Not running yet. --show and --toggle both ask for the keyboard, so both
     // open it; with no option, it starts as it was left.
     let force_visible = matches!(command, Some("show" | "toggle"));
+    if kde::start_as_input_method(force_visible) {
+        return;
+    }
     if !app::run(app::Mode::Keyboard { force_visible }) {
         std::process::exit(1);
     }

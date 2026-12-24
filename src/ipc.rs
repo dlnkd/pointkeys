@@ -25,6 +25,11 @@ pub fn send(command: &str) -> std::io::Result<bool> {
     }
 }
 
+/// Whether an instance is running: its socket accepts connections.
+pub fn running() -> bool {
+    UnixStream::connect(socket_path()).is_ok()
+}
+
 /// Ask a running instance to quit and wait (up to `timeout`) until it has:
 /// its socket stops accepting connections when the process is gone.
 pub fn quit_and_wait(timeout: Duration) {

@@ -1292,6 +1292,75 @@ def run_checks(binary, data):
                     ((top, 0, 0, 400), [("text", letter)]),
                 )
 
+    # Started by hand with no copy running, as from the application menu after
+    # Quit. If KWin's virtual keyboard is this very program, it takes the
+    # setting away and puts it back, so that KWin starts its own copy, and
+    # asks that copy to show. This plays KWin: it starts listening where a
+    # copy would, once the setting is back. Otherwise the program carries on,
+    # and here it finds no display to open.
+    program = Path(binary).resolve(strict=True)
+    for case, option, im, enabled, desktop, kwin_starts, expected in (
+        ("from the application menu", "--show", "ours", "true", "KDE", True, (["", "ours"], ["show"], 0)),
+        ("a shortcut for --toggle", "--toggle", "ours", "true", "KDE", True, (["", "ours"], ["show"], 0)),
+        ("no option", None, "ours", "true", "KDE", True, (["", "ours"], [], 0)),
+        ("after env in Exec", "--show", "edited", "true", "KDE", True, (["", "edited"], ["show"], 0)),
+        ("KWin doesn't start it", "--show", "ours", "true", "KDE", False, (["", "ours"], [], 1)),
+        ("another keyboard", "--show", "other", "true", "KDE", True, ([], [], 1)),
+        ("another copy of PointKeys", "--show", "package", "true", "KDE", True, ([], [], 1)),
+        ("no keyboard chosen", "--show", "", "true", "KDE", True, ([], [], 1)),
+        ("the virtual keyboard turned off", "--show", "ours", "false", "KDE", True, ([], [], 1)),
+        ("that switch never set", "--show", "ours", "", "KDE", True, (["", "ours"], ["show"], 0)),
+        ("another desktop", "--show", "ours", "true", "sway", True, ([], [], 1)),
+    ):
+        with tempfile.TemporaryDirectory(prefix="pk-test-") as home:
+            home = Path(home)
+            (home / "ours.desktop").write_text(f"[Desktop Entry]\nExec={program} --show\n")
+            (home / "edited.desktop").write_text(f'[Desktop Entry]\nExec=env A=1 "{program}" --show\n')
+            (home / "other.desktop").write_text("[Desktop Entry]\nExec=/usr/bin/maliit-keyboard\n")
+            (home / "package.desktop").write_text("[Desktop Entry]\nExec=/bin/sh --show\n")
+            (home / "InputMethod").write_text(str(home / f"{im}.desktop") if im else "")
+            (home / "VirtualKeyboardEnabled").write_text(enabled)
+            (home / "writes").write_text("")
+            # The last argument is the key to read, or the value to write.
+            for tool, action in (
+                ("kreadconfig6", 'cat "$HOME/$last"'),
+                ("kwriteconfig6", 'printf "%s\\n" "$last" >> "$HOME/writes"; printf %s "$last" > "$HOME/InputMethod"'),
+            ):
+                (home / tool).write_text(f"#!/bin/sh\nfor last; do :; done\n{action}\n")
+                (home / tool).chmod(0o755)
+            env = {
+                "PATH": f"{home}:/usr/bin:/bin",
+                "HOME": str(home),
+                "XDG_RUNTIME_DIR": str(home),
+                "XDG_CURRENT_DESKTOP": desktop,
+                "WAYLAND_DISPLAY": "no-display",
+            }
+            command = [str(program)] + ([option] if option else [])
+            process = subprocess.Popen(command, env=env, cwd=home, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            writes = lambda: [Path(line).stem for line in (home / "writes").read_text().split("\n")[:-1]]
+            received = []
+            deadline = time.monotonic() + 15
+            with socket.socket(socket.AF_UNIX) as kwins_copy:
+                kwins_copy.settimeout(0.02)
+                listening = False
+                while process.poll() is None and time.monotonic() < deadline:
+                    if kwin_starts and not listening and len(writes()) == 2:
+                        kwins_copy.bind(str(home / "pointkeys.sock"))
+                        kwins_copy.listen()
+                        listening = True
+                    if not listening:
+                        time.sleep(0.02)
+                        continue
+                    try:
+                        with kwins_copy.accept()[0] as asked:
+                            asked.settimeout(1)
+                            received += asked.recv(64).decode().split()
+                    except OSError:
+                        pass
+            if process.poll() is None:
+                process.kill()
+            check(f"Started by hand, {case}", (writes(), received, process.wait()), expected)
+
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
     check("--version", (version.returncode, version.stdout[:10]), (0, "pointkeys "))
 
