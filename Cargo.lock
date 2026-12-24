@@ -762,6 +762,7 @@ dependencies = [
  "ksni",
  "smithay-client-toolkit",
  "tiny-skia",
+ "ttf-parser",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-plasma",

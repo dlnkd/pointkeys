@@ -13,6 +13,7 @@ fontdue = "0.9.5"
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
+ttf-parser = { version = "0.25.1", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
