@@ -439,11 +439,20 @@ mod tests {
     /// centre. Checked wherever there is a font to check it with.
     #[test]
     fn an_outline_is_drawn_like_fontdue_draws_it() {
-        let file = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output();
-        let Some(path) = file.ok().and_then(|out| String::from_utf8(out.stdout).ok()).filter(|path| !path.is_empty()) else { return };
-        let Ok(data) = std::fs::read(&path) else { return };
-        let Ok(font) = fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()) else { return };
-        let other = super::OtherFont { path: path.into(), index: 0, data };
+        // fc-match may put an unsupported face first. Try the rest of
+        // its list too, or the test reports success without drawing.
+        let file = std::process::Command::new("fc-match").args(["-s", "-f", "%{file}\n", "sans-serif"]).output();
+        let paths = file.ok().and_then(|out| String::from_utf8(out.stdout).ok()).unwrap_or_default();
+        let Some((font, other)) = paths.lines().find_map(|path| {
+            let data = std::fs::read(path).ok()?;
+            let face = ttf_parser::Face::parse(&data, 0).ok()?;
+            face.glyph_index('a')?;
+            let font = fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()).ok()?;
+            Some((font, super::OtherFont { path: path.into(), index: 0, data }))
+        }) else {
+            eprintln!("No suitable installed font for the outline comparison");
+            return;
+        };
         let ink = |bitmap: &[u8]| bitmap.iter().map(|&c| f32::from(c)).sum::<f32>() / 255.0;
         for ch in ['a', 'g', 'W', '@', '.', '|', 'l', 'i', '1', '-', '~'] {
             if font.lookup_glyph_index(ch) == 0 {
