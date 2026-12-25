@@ -22,55 +22,147 @@ const COLORS_PREFIX: &str = "org.kde.kdeglobals.Colors:";
 /// How long KWin's copy may take to start before this one carries on.
 const KWIN_START: Duration = Duration::from_secs(3);
 
-/// For a copy started by hand, with none running: from the application menu,
-/// a shortcut or a terminal, after Quit. KWin gives its input method only to
-/// the copy that it starts itself, and it starts none after Quit until the
-/// next login. So this copy would type everything as key presses, learn
-/// nothing, and never open by itself or on the lock screen, with nothing to
-/// tell the user why.
-///
-/// If KWin's virtual keyboard is this very program, have KWin start it. KWin
-/// starts its input method when the setting changes, so take the setting
-/// away for a moment and put it back, as install.sh does. Returns whether
-/// KWin's copy now runs (and shows, if `show`): if not, this one carries on.
+/// A file cannot have children. KWin reads no Exec from this path, but
+/// we can recover the selected file even after a crash. An empty value
+/// always belongs to the user (they chose None).
+const RESTARTING: &str = "/.pointkeys-restarting";
+
+/// KWin only gives the input method to the copy that it starts itself.
+/// After Quit, have KWin restart its copy if PointKeys is still selected.
+/// A launcher may go away on Ctrl+C or when a terminal closes. Let a
+/// separate process own both writes, outside the launcher's process group.
 pub fn start_as_input_method(show: bool) -> bool {
-    // Another desktop can have a kwinrc left from Plasma, but no KWin to read it.
-    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty()) || !on_plasma() {
+    use std::os::unix::process::CommandExt;
+    if !can_restart() {
         return false;
     }
-    let setting = |key: &str| {
-        let read = Command::new("kreadconfig6").args(["--file", "kwinrc", "--group", "Wayland", "--key", key]).output().ok()?;
-        read.status.success().then(|| String::from_utf8_lossy(&read.stdout).trim().to_owned())
-    };
-    let set = |desktop_file: &str| {
-        let options = ["--notify", "--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod", desktop_file];
-        Command::new("kwriteconfig6").args(options).status().is_ok_and(|status| status.success())
-    };
-    let Some(desktop_file) = setting("InputMethod").filter(|file| runs_this_program(file)) else { return false };
-    // Turned off: KWin then starts nothing. Plasma 6.8 has no such switch
-    // any more and starts it whatever this says, so only a plain "false"
-    // counts: a package's install never wrote the key.
-    if setting("VirtualKeyboardEnabled").as_deref() == Some("false") || !set("") {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut helper = Command::new(exe);
+    helper.arg("--restart-input-method").process_group(0).stdin(std::process::Stdio::null());
+    if show {
+        helper.arg("--show");
+    }
+    match helper.status() {
+        Ok(status) if status.code().is_none() => {
+            // The helper itself was killed. Repair only a pending change.
+            restart(show, true)
+        }
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+fn can_restart() -> bool {
+    on_plasma()
+        && std::env::var_os("WAYLAND_SOCKET").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        && std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|v| Path::new(&v).is_absolute())
+}
+
+fn setting(key: &str) -> Option<String> {
+    let read = Command::new("kreadconfig6").args(["--file", "kwinrc", "--group", "Wayland", "--key", key]).output().ok()?;
+    if !read.status.success() {
+        return None;
+    }
+    Some(String::from_utf8(read.stdout).ok()?.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+fn set_input_method(value: &str) -> bool {
+    let options = ["--notify", "--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod", value];
+    Command::new("kwriteconfig6").args(options).status().is_ok_and(|status| status.success())
+}
+
+/// Check the actual setting after each attempt. A failed write may
+/// have taken effect, and a successful exit need not mean that it did.
+/// If a different keyboard was selected during the pause, leave it alone.
+fn restore_input_method(desktop: &str, marker: &str) -> bool {
+    for attempt in 0..=2 {
+        match setting("InputMethod").as_deref() {
+            Some(value) if value == desktop => return true,
+            Some(value) if value == marker && attempt < 2 => {
+                set_input_method(desktop);
+            }
+            Some(value) if value != marker => return false,
+            _ => {}
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    eprintln!("pointkeys: couldn't verify KWin's virtual keyboard setting. Check System Settings > Keyboard > Virtual Keyboard.");
+    false
+}
+
+fn contact_keyboard(show: bool) -> bool {
+    if show { matches!(crate::ipc::send("show"), Ok(true)) } else { crate::ipc::running() }
+}
+
+/// Run only in the short-lived helper, before starting any UI threads.
+pub fn restart_input_method(show: bool) -> bool {
+    restart(show, false)
+}
+
+/// Concurrent launchers wait for the same restart. KWin's own launch
+/// never takes this lock. Only the helper may initiate a change.
+fn restart(show: bool, repair_only: bool) -> bool {
+    use std::fs::{File, TryLockError};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !can_restart() {
         return false;
     }
-    // KWin has to see the setting gone before it is back (see install.sh).
-    std::thread::sleep(Duration::from_secs(1));
-    if !set(&desktop_file) && !set(&desktop_file) {
-        eprintln!(
-            "pointkeys: couldn't put KWin's virtual keyboard setting back: choose PointKeys in System Settings > Keyboard > Virtual Keyboard"
-        );
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else { return false };
+    let path = PathBuf::from(runtime).join("pointkeys-restart.lock");
+    let Ok(lock) = File::options().write(true).create(true).truncate(false).mode(0o600).open(path) else { return false };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return wait_for_keyboard(show, KWIN_START + Duration::from_secs(2)),
+        Err(_) => return false,
+    }
+    let Some(selected) = setting("InputMethod") else { return false };
+    let pending = selected.strip_suffix(RESTARTING);
+    let desktop = pending.unwrap_or(&selected);
+    if (repair_only && pending.is_none()) || !runs_this_program(desktop) {
         return false;
     }
-    let step = Duration::from_millis(20);
-    let started = (0..KWIN_START.as_millis() / step.as_millis()).any(|_| {
-        std::thread::sleep(step);
-        crate::ipc::running()
-    });
-    if started && show {
-        // KWin's copy shows as it was left, which may be hidden.
-        let _ = crate::ipc::send("show");
+    let marker = format!("{desktop}{RESTARTING}");
+    if pending.is_none() {
+        // An absent key is normal on new Plasma. On errors leave it alone.
+        let Some(enabled) = setting("VirtualKeyboardEnabled") else { return false };
+        if !matches!(enabled.to_ascii_lowercase().as_str(), "" | "true" | "yes" | "on" | "1") {
+            return false;
+        }
+        if contact_keyboard(show) {
+            return true;
+        }
+        if setting("InputMethod").as_deref() != Some(desktop) {
+            return false;
+        }
+        // KWin must see a change of command before it starts the same
+        // program again. Verify even a write that reported an error.
+        let wrote = set_input_method(&marker);
+        match setting("InputMethod").as_deref() {
+            Some(value) if value != marker => return false,
+            Some(_) => std::thread::sleep(Duration::from_secs(1)),
+            None if wrote => std::thread::sleep(Duration::from_secs(1)),
+            None => {}
+        }
     }
-    started
+    if !restore_input_method(desktop, &marker) {
+        return false;
+    }
+    wait_for_keyboard(show, KWIN_START)
+}
+
+fn wait_for_keyboard(show: bool, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if contact_keyboard(show) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
 }
 
 fn on_plasma() -> bool {
@@ -186,19 +278,41 @@ fn launcher_picture(name: &str) -> Option<Picture> {
     picture
 }
 
-/// Whether the desktop file at `path` starts this very program. KWin's
-/// setting can also name another keyboard or input method, or another copy
-/// of PointKeys: a package's, when this is a build in a home folder.
+/// KWin reads the main Desktop Entry's Exec. A secondary action or
+/// an argument naming this binary says nothing about the input method.
 fn runs_this_program(path: &str) -> bool {
+    if !Path::new(path).is_absolute() || !Path::new(path).is_file() {
+        return false;
+    }
     let Ok(this) = std::env::current_exe().and_then(std::fs::canonicalize) else { return false };
-    let runs = |text: String| exec_words(&text).any(|word| std::fs::canonicalize(word).is_ok_and(|program| program == this));
-    std::fs::read_to_string(path).is_ok_and(runs)
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    desktop_program(&text).and_then(|p| std::fs::canonicalize(p).ok()).is_some_and(|program| program == this)
 }
 
-/// The words of a desktop file's Exec lines: the program and its options,
-/// and what an edit put before them (`env` and a variable, say).
-fn exec_words(desktop_file: &str) -> impl Iterator<Item = &str> {
-    desktop_file.lines().filter_map(|line| line.strip_prefix("Exec=")).flat_map(|exec| exec.split([' ', '\t', '"']))
+/// Recognize an absolute executable, possibly quoted or preceded by
+/// env and assignments. Unrecognized wrappers are left alone.
+fn desktop_program(text: &str) -> Option<PathBuf> {
+    let mut main = false;
+    let mut exec = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            main = line == "[Desktop Entry]";
+        } else if main && let Some(cmd) = line.strip_prefix("Exec=") {
+            if exec.is_some() {
+                return None;
+            }
+            exec = Some(cmd);
+        }
+    }
+    let mut words = shlex::split(exec?)?.into_iter();
+    let mut program = words.next()?;
+    if matches!(program.as_str(), "env" | "/usr/bin/env" | "/bin/env") {
+        program = words.find(|word| {
+            !word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        })?;
+    }
+    let path = PathBuf::from(program);
+    path.is_absolute().then_some(path)
 }
 
 /// Follow KDE's active layout group. At login KWin starts the input method
@@ -403,6 +517,25 @@ fn send_notification(summary: String, body: String, timeout_ms: i32) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_main_desktop_command_must_launch_pointkeys() {
+        use super::desktop_program;
+        use std::path::PathBuf;
+        let app = |cmd: &str| desktop_program(&format!("[Desktop Entry]\nExec={cmd}\n"));
+        let pk = Some(PathBuf::from("/opt/Point Keys/pointkeys"));
+        assert_eq!(app("\"/opt/Point Keys/pointkeys\" --show"), pk);
+        assert_eq!(app("env FOO=1 BAR=two \"/opt/Point Keys/pointkeys\" --show"), pk);
+        assert_eq!(app("/usr/bin/env LANG=en_US /usr/bin/pointkeys"), Some("/usr/bin/pointkeys".into()));
+        assert_eq!(app("env X=1 /opt/other=app /usr/bin/pointkeys"), Some("/opt/other=app".into()));
+        assert_eq!(app("/other /usr/bin/pointkeys"), Some("/other".into()));
+        assert_eq!(app("/other\n[Desktop Action Show]\nExec=/usr/bin/pointkeys"), Some("/other".into()));
+        assert_eq!(app("/other\nExec=/usr/bin/pointkeys"), None);
+        assert_eq!(app("\"/bad"), None);
+        assert_eq!(app("pointkeys --show"), None);
+        assert_eq!(desktop_program("[Desktop Action Show]\nExec=/usr/bin/pointkeys"), None);
+    }
+
     #[test]
     fn a_launcher_icon_is_read_from_the_panels_settings() {
         let panels = "[Containments][2][Applets][3]\nimmutability=1\nplugin=org.kde.plasma.kickoff\n\n\

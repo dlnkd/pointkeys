@@ -53,6 +53,12 @@ fn main() {
         Some("--show") => Some("show"),
         Some("--hide") => Some("hide"),
         Some("--quit") => Some("quit"),
+        // Private child process. It never creates a keyboard or handles
+        // the ordinary command line, even if KWin fails to respond.
+        Some("--restart-input-method") => {
+            let show = std::env::args().nth(2).as_deref() == Some("--show");
+            std::process::exit(if kde::restart_input_method(show) { 0 } else { 1 });
+        }
         Some("--render-png") => {
             // Hidden: draw the keyboard (default settings) to a PNG, e.g. for the README.
             let mut args = std::env::args().skip(2);

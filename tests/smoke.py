@@ -1292,24 +1292,22 @@ def run_checks(binary, data):
                     ((top, 0, 0, 400), [("text", letter)]),
                 )
 
-    # Started by hand with no copy running, as from the application menu after
-    # Quit. If KWin's virtual keyboard is this very program, it takes the
-    # setting away and puts it back, so that KWin starts its own copy, and
-    # asks that copy to show. This plays KWin: it starts listening where a
-    # copy would, once the setting is back. Otherwise the program carries on,
-    # and here it finds no display to open.
+    # Started from the application menu after Quit. Play KWin's part:
+    # listen once PointKeys has set the restart marker and restored the
+    # selected desktop file. With no handoff the process has no display.
+    marker = ".pointkeys-restarting"
     program = Path(binary).resolve(strict=True)
     for case, option, im, enabled, desktop, kwin_starts, expected in (
-        ("from the application menu", "--show", "ours", "true", "KDE", True, (["", "ours"], ["show"], 0)),
-        ("a shortcut for --toggle", "--toggle", "ours", "true", "KDE", True, (["", "ours"], ["show"], 0)),
-        ("no option", None, "ours", "true", "KDE", True, (["", "ours"], [], 0)),
-        ("after env in Exec", "--show", "edited", "true", "KDE", True, (["", "edited"], ["show"], 0)),
-        ("KWin doesn't start it", "--show", "ours", "true", "KDE", False, (["", "ours"], [], 1)),
+        ("from the application menu", "--show", "ours", "true", "KDE", True, ([marker, "ours"], ["show"], 0)),
+        ("a shortcut for --toggle", "--toggle", "ours", "true", "KDE", True, ([marker, "ours"], ["show"], 0)),
+        ("no option", None, "ours", "true", "KDE", True, ([marker, "ours"], [], 0)),
+        ("after env in Exec", "--show", "edited", "true", "KDE", True, ([marker, "edited"], ["show"], 0)),
+        ("KWin doesn't start it", "--show", "ours", "true", "KDE", False, ([marker, "ours"], [], 1)),
         ("another keyboard", "--show", "other", "true", "KDE", True, ([], [], 1)),
         ("another copy of PointKeys", "--show", "package", "true", "KDE", True, ([], [], 1)),
         ("no keyboard chosen", "--show", "", "true", "KDE", True, ([], [], 1)),
         ("the virtual keyboard turned off", "--show", "ours", "false", "KDE", True, ([], [], 1)),
-        ("that switch never set", "--show", "ours", "", "KDE", True, (["", "ours"], ["show"], 0)),
+        ("that switch never set", "--show", "ours", "", "KDE", True, ([marker, "ours"], ["show"], 0)),
         ("another desktop", "--show", "ours", "true", "sway", True, ([], [], 1)),
     ):
         with tempfile.TemporaryDirectory(prefix="pk-test-") as home:
