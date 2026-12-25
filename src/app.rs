@@ -542,7 +542,7 @@ pub fn run(mode: Mode) -> bool {
         renderer: Renderer::new(),
         // A picture for the README shows Plasma's own logo, whatever this
         // computer's launcher has.
-        launcher_logo: if keyboard { None } else { kde::launcher_logo(false).and_then(|png| Picture::from_png(&png, kde::LOGO_SIZE)) },
+        launcher_logo: if keyboard { None } else { kde::launcher_logo(false) },
         hits: Vec::new(),
         system_dark: true,
         system_colors: if matches!(mode, Mode::Render { theme: ThemeChoice::SystemColors, .. }) { kde::system_colors_now() } else { None },
@@ -673,8 +673,8 @@ impl App {
                 self.system_colors = palette;
                 self.dirty = true;
             }
-            Msg::LauncherLogo(png) => {
-                self.launcher_logo = Picture::from_png(&png, kde::LOGO_SIZE);
+            Msg::LauncherLogo(logo) => {
+                self.launcher_logo = Some(logo);
                 self.dirty = true;
             }
             Msg::AutoShow(on) => {

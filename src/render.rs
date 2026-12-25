@@ -39,6 +39,16 @@ impl Picture {
     /// From PNG data. One that is larger than `largest` pixels is made that
     /// size once, so that drawing never has to go through a huge image.
     pub fn from_png(png: &[u8], largest: u32) -> Option<Picture> {
+        // The PNG IHDR specifies the decoded dimensions in big-endian
+        // order. A launcher icon never needs more than four megapixels.
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+            return None;
+        }
+        let width = u32::from_be_bytes(png.get(16..20)?.try_into().ok()?);
+        let height = u32::from_be_bytes(png.get(20..24)?.try_into().ok()?);
+        if width.checked_mul(height)? > 2048 * 2048 {
+            return None;
+        }
         let image = Pixmap::decode_png(png).ok()?;
         let image = if image.width().max(image.height()) > largest { shrunk(&image, largest)? } else { image };
         let mut solid = image.pixels().iter().filter(|pixel| pixel.alpha() > 127).map(|pixel| pixel.demultiply());
@@ -500,6 +510,14 @@ mod tests {
         // Nothing to show.
         assert!(super::Picture::from_png(&png(16, 16, clear, clear), 160).is_none());
         assert!(super::Picture::from_png(b"not a picture", 160).is_none());
+    }
+
+    #[test]
+    fn large_launcher_images_are_skipped_before_resizing() {
+        use tiny_skia::Color;
+        let large = png(2049, 2048, Color::WHITE, Color::WHITE);
+        assert!(super::Picture::from_png(&large, 160).is_none());
+        assert!(super::Picture::from_png(&large[..21], 160).is_none());
     }
 
     #[test]

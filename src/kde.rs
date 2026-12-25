@@ -4,13 +4,16 @@
 //! KWin's virtual keyboard setting, to have KWin start a copy started by hand,
 //! and the logo of Plasma's application launcher, for the Super key.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
 use crate::Msg;
+use crate::render::Picture;
 use crate::theme::{self, Scheme};
 
 /// The portal exposes kdeglobals' colour groups as these namespaces.
@@ -76,7 +79,7 @@ fn on_plasma() -> bool {
 
 /// The side, in pixels, at which `launcher_logo` has the logo drawn: more
 /// than a key ever shows of it.
-pub const LOGO_SIZE: u32 = 160;
+const LOGO_SIZE: u32 = 160;
 
 /// Look for the picture on the button of Plasma's application launcher,
 /// for the Super key: a click on that key opens the launcher, and on a real
@@ -84,22 +87,21 @@ pub const LOGO_SIZE: u32 = 160;
 /// runs two programs.
 pub fn find_launcher_logo(tx: Sender<Msg>) {
     std::thread::spawn(move || {
-        if let Some(png) = launcher_logo(true) {
-            let _ = tx.send(Msg::LauncherLogo(png));
+        if let Some(logo) = launcher_logo(true) {
+            let _ = tx.send(Msg::LauncherLogo(logo));
         }
     });
 }
 
-/// That picture as PNG data: the icon chosen for a launcher in a panel
-/// (with `chosen`: a distribution or the user can set one), or else Plasma's
-/// own. None on another desktop, or if no such icon can be found or drawn.
-pub fn launcher_logo(chosen: bool) -> Option<Vec<u8>> {
+/// Try the chosen icon first, then Plasma's own. An unreadable or blank
+/// picture should not prevent trying the next candidate.
+pub fn launcher_logo(chosen: bool) -> Option<Picture> {
     if !on_plasma() {
         return None;
     }
     let panels = crate::config::config_dir().with_file_name("plasma-org.kde.plasma.desktop-appletsrc");
     let panels = if chosen { std::fs::read_to_string(panels).unwrap_or_default() } else { String::new() };
-    launcher_icons(&panels).into_iter().chain(["start-here-kde-symbolic", "start-here-kde"]).find_map(icon_png)
+    launcher_icons(&panels).into_iter().chain(["start-here-kde-symbolic", "start-here-kde"]).find_map(launcher_picture)
 }
 
 /// The icons chosen for the launchers in Plasma's panels: a name in the icon
@@ -126,11 +128,24 @@ fn launcher_icons(panels: &str) -> Vec<&str> {
     chosen.map(|&(.., value)| value).collect()
 }
 
-/// The icon `name` as PNG data: a name in the icon theme, or an image file.
-/// The theme's icons are SVG, which PointKeys can't read, so Plasma's own
-/// tools find the file and draw it. They put nothing on the screen, and
-/// "offscreen" keeps them from connecting to it.
-fn icon_png(name: &str) -> Option<Vec<u8>> {
+/// A selected file can be a large photo. Limit both the read and the
+/// decoded bitmap before allocating it. Bad icons fall through to the theme.
+fn read_logo(path: &Path) -> Option<Picture> {
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let info = path.metadata().ok()?;
+    if !info.is_file() || info.len() > MAX_BYTES {
+        return None;
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    Picture::from_png(&data, LOGO_SIZE)
+}
+
+/// Resolve a theme name or a local image. Qt's helpers run offscreen.
+fn launcher_picture(name: &str) -> Option<Picture> {
     let tool = |program: &str| {
         let mut tool = Command::new(program);
         tool.env("QT_QPA_PLATFORM", "offscreen");
@@ -139,23 +154,36 @@ fn icon_png(name: &str) -> Option<Vec<u8>> {
     let file = if name.starts_with('/') {
         PathBuf::from(name)
     } else {
-        // It prints nothing for a name that the theme doesn't have.
+        if name.starts_with('-') {
+            return None;
+        }
         let found = tool("kiconfinder6").arg(name).output().ok()?;
+        if !found.status.success() {
+            return None;
+        }
         PathBuf::from(String::from_utf8(found.stdout).ok()?.trim())
     };
-    match file.extension()?.to_str()? {
-        "png" => std::fs::read(file).ok(),
-        "svg" | "svgz" => {
-            let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-            let png = folder.join(format!("pointkeys-logo-{}.png", std::process::id()));
-            let size = LOGO_SIZE.to_string();
-            let drawn = tool("ksvgtopng").args([&size, &size]).arg(&file).arg(&png).status().is_ok_and(|status| status.success());
-            let data = std::fs::read(&png).ok().filter(|_| drawn);
-            let _ = std::fs::remove_file(&png);
-            data
-        }
-        _ => None,
+    if !file.is_absolute() || !file.is_file() {
+        return None;
     }
+    let ext = file.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("png") {
+        return read_logo(&file);
+    }
+    if !ext.eq_ignore_ascii_case("svg") && !ext.eq_ignore_ascii_case("svgz") {
+        return None;
+    }
+    // Never use an existing output file, even without XDG_RUNTIME_DIR.
+    let root = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(std::env::temp_dir);
+    let dir = root.join(format!("pointkeys-logo-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    let png = dir.join("icon.png");
+    let size = LOGO_SIZE.to_string();
+    let result = tool("ksvgtopng").args([&size, &size]).arg(&file).arg(&png).status();
+    let picture = result.ok().filter(|s| s.success()).and_then(|_| read_logo(&png));
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_dir(dir);
+    picture
 }
 
 /// Whether the desktop file at `path` starts this very program. KWin's
