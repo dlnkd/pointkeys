@@ -2068,6 +2068,13 @@ impl PointerHandler for App {
                     self.set_cursor(self.hover);
                 }
                 PointerEventKind::Leave { .. } => {
+                    // Firefox can report exactly the same line and cursor for
+                    // a click outside the panel as for our last correction.
+                    // End only that correction's chain on the way out. Do not
+                    // wait for a text report: it may be missing or identical.
+                    if self.drag.is_none() && self.finger.is_none() && self.sink.in_field() && self.typing.after_correction() {
+                        self.reset_field();
+                    }
                     if self.drag.is_none() {
                         self.hover = None;
                         self.dirty = true;

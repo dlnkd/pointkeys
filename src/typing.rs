@@ -22,6 +22,12 @@ pub enum Output {
     LearnPair(String, String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AutoSpace {
+    Completion,
+    Correction,
+}
+
 #[derive(Default)]
 pub struct Typing {
     mods: Modifiers,
@@ -35,7 +41,7 @@ pub struct Typing {
     pub sensitive: bool,
     /// The last thing typed was an accepted suggestion and the space after
     /// it, so punctuation typed next replaces that space ("hello ." -> "hello.").
-    auto_space: bool,
+    auto_space: Option<AutoSpace>,
     /// What a digit or symbol ended (see `Undo`), until the next key.
     restorable: Option<Undo>,
     /// The last key undid a digit or symbol (see `Undo`).
@@ -75,6 +81,12 @@ impl Typing {
     /// The finished word to suggest next words for, if any.
     pub fn previous(&self) -> Option<&str> {
         self.previous.as_deref()
+    }
+
+    /// A correction can still be followed by punctuation or a next word,
+    /// even after the editor has acknowledged the replacement.
+    pub fn after_correction(&self) -> bool {
+        self.auto_space == Some(AutoSpace::Correction)
     }
 
     pub fn caps(&self) -> bool {
@@ -159,7 +171,7 @@ impl Typing {
     /// End the current word. `then_space`: a space followed it, so it stays
     /// as the previous word for next-word suggestions.
     fn finish_word(&mut self, learn: bool, then_space: bool) -> Vec<Output> {
-        self.auto_space = false;
+        self.auto_space = None;
         let mut out = self.flush_undo();
         let word = std::mem::take(&mut self.word);
         let previous = self.previous.take();
@@ -198,7 +210,7 @@ impl Typing {
     /// gets the same click either way (see `modifier_click`).
     pub fn key(&mut self, key: Key, right_click: bool, keymap: Option<&mut SystemKeymap>) -> Vec<Output> {
         // Only the very next key can take back the space after a suggestion.
-        let auto_space = std::mem::take(&mut self.auto_space);
+        let auto_space = self.auto_space.take().is_some();
         // Likewise, only the very next key can undo a digit or symbol.
         self.undid = false;
         let undo = self.restorable.take();
@@ -293,14 +305,15 @@ impl Typing {
     pub fn accept(&mut self, suggestion: &str) -> Vec<Output> {
         let mut out = self.flush_undo();
         let typed = std::mem::take(&mut self.word);
-        out.push(match suggestion.strip_prefix(typed.as_str()) {
-            Some(rest) => Output::Text(format!("{rest} ")),
+        let (edit, space) = match suggestion.strip_prefix(typed.as_str()) {
+            Some(rest) => (Output::Text(format!("{rest} ")), AutoSpace::Completion),
             // e.g. "dont" -> "don't": replace the typed word.
-            None => Output::Replace { delete: typed, text: format!("{suggestion} ") },
-        });
+            None => (Output::Replace { delete: typed, text: format!("{suggestion} ") }, AutoSpace::Correction),
+        };
+        out.push(edit);
         self.word = suggestion.to_string();
         out.extend(self.finish_word(true, true));
-        self.auto_space = true;
+        self.auto_space = Some(space);
         self.clear_mods();
         out
     }
@@ -684,6 +697,37 @@ mod tests {
         t.typing.word = "dont".into();
         let out = t.typing.accept("don't");
         assert_eq!(out[0], Output::Replace { delete: "dont".into(), text: "don't ".into() });
+    }
+
+    #[test]
+    fn a_correction_can_be_abandoned_without_deleting_or_learning() {
+        let mut t = Test::new("us");
+        t.typing.set_word("ill");
+        t.typing.accept("I'll");
+        assert!(t.typing.after_correction());
+        assert_eq!(t.typing.previous(), Some("I'll"));
+        assert!(t.typing.field_reset(Some(&mut t.km)).is_empty());
+        assert!(!t.typing.after_correction());
+        assert_eq!(t.typing.previous(), None);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
+    }
+
+    #[test]
+    fn only_an_immediate_word_replacement_counts_as_a_correction() {
+        let mut t = Test::new("us");
+        t.typing.set_word("hel");
+        t.typing.accept("hello");
+        assert!(!t.typing.after_correction());
+        t.typing.set_word("ill");
+        t.typing.accept("I'll");
+        assert!(t.typing.after_correction());
+        assert_eq!(t.click(KEY_DOT), [Output::Replace { delete: " ".into(), text: ".".into() }]);
+        assert!(!t.typing.after_correction());
+        t.typing.set_word("dont");
+        t.typing.accept("don't");
+        t.typing.accept("go");
+        assert!(!t.typing.after_correction());
+        assert_eq!(t.typing.previous(), Some("go"));
     }
 
     #[test]

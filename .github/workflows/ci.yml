@@ -51,3 +51,4 @@ jobs:
       # Clicks the real program on a simulated Wayland display.
       - run: python3 tests/restart.py
       - run: python3 tests/smoke.py
+      - run: python3 tests/firefox_clicks.py

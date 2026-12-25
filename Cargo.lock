@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "pointkeys"
-version = "0.5.9-rc.1"
+version = "0.5.9-rc.2"
 dependencies = [
  "evdev",
  "fontdue",
