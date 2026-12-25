@@ -199,6 +199,8 @@ The tests need the XKB layout data and libX11's compose tables, which a desktop 
 
 `python3 tests/smoke.py` clicks and touches the built program (`cargo build --release` first) on a small simulated Wayland display, and checks the text, key presses and learned words that come out. The simulated text fields can report late or in steps, as Firefox does. It needs no desktop and uses a temporary home folder.
 
+`python3 tests/restart.py` checks interrupted and simultaneous launches, changes to the selected keyboard and failed writes. Add `--kconfig` to use the installed KDE 6 configuration tools inside temporary profiles.
+
 `bash tests/installer.sh` tests `install/install.sh` in a temporary home folder, with stand-ins for KDE's config tools, so it doesn't change your desktop. It covers a first install, an upgrade, uninstalling, a slot that holds the distribution's default or another input method, `--no-input-method`, a custom `XDG_DATA_HOME`, and a binary that doesn't run or doesn't build.
 
 GitHub Actions runs the tests on Rust 1.89 (the minimum) and on stable, with Clippy, `cargo fmt --check` and the installer tests (`.github/workflows/ci.yml`).

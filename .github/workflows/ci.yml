@@ -49,4 +49,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --release
       # Clicks the real program on a simulated Wayland display.
+      - run: python3 tests/restart.py
       - run: python3 tests/smoke.py
