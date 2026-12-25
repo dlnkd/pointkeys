@@ -10,13 +10,13 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but 
 
 PointKeys was called **vboard-rs** until version 0.3.0. If you installed it under that name, install the new version the same way: it moves your settings and learned words, and removes the old files.
 
-> **AI disclosure:** all of the code in PointKeys was written by an AI coding assistant (Claude). I designed and tested it.
+> **AI disclosure:** AI coding assistants (Claude and Codex) wrote the code in PointKeys. I designed and tested it.
 
 ![PointKeys typing "Can you play some music?" with a mouse: words are clicked from the suggestion strip when offered, and typed for a letter or two when not](docs/demo.gif)
 
 ## Features
 
-- **Light on resources:** about 20 to 25 MB of memory, a 3.5 MB binary, and no CPU use when idle. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
+- **Light on resources:** typically 20 to 25 MB of memory, a binary of about 4 MB, and no CPU use when idle. Layouts that need another font use more memory, especially with large CJK fonts. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel** you can place anywhere. It stays on top, never takes focus from your app, and needs no window rules.
 - **Two ways to send keys:**
   - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`), if PointKeys is KWin's virtual keyboard (see [What the install does](#what-the-install-does)). This way it can type any character, whatever your layout.
@@ -126,6 +126,7 @@ Then run `./install/install.sh` in the source folder. It builds the program firs
 KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. PointKeys works best in that slot, but it doesn't need it:
 
 - **If the slot is empty** (None), still has your distribution's default, or already has PointKeys, `install.sh` puts PointKeys there. KWin then starts PointKeys when you log in and restarts it if it crashes. After **Quit** in the tray menu or `pointkeys --quit`, it stays closed until you start it again, from the application menu or with `pointkeys --show`, or log in again.
+  - When you open PointKeys after **Quit**, it asks KWin to start it again by briefly changing the virtual keyboard setting, then restoring it. If a restart is interrupted, open PointKeys again. If the tray option **Show when a text field is selected** stays unavailable, select PointKeys again in **System Settings → Keyboard → Virtual Keyboard** and log out and back in.
 - **If you chose something else for the slot**, such as Fcitx5 or Maliit, `install.sh` leaves it alone. PointKeys then starts at login from `~/.config/autostart` and types everything as key presses.
 - To keep the slot free even when it's empty, run `./install/install.sh --no-input-method`.
 
