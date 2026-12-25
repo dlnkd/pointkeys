@@ -54,6 +54,7 @@ Choose another under **Theme** in the tray menu. **Match system theme** uses you
 |---|---|
 | Type a key | Tap it or left-click it. |
 | Type a shifted character | Right-click the key, hold Shift with another finger, or arm Shift first. |
+| Find special characters | Hold, arm or lock AltGr to see its characters on the keys. Add Shift to see more. On a German layout, AltGr shows @ on Q and € on E. |
 | Use two fingers on a touch screen | Hold Ctrl with one finger. Tap A and then C with the other to select all and copy. Lift the finger on Ctrl to stop using it. |
 | Use a modifier (Shift, Ctrl, Alt, AltGr, Super) | All modifiers work the same way. **Long-press** (half a second) or **right-click** it to arm it for the next key only: right-click Super, then click E, to send Super+E. Do it **again** to lock it (it shows a bright ring). Do it a third time, or click it, to turn it off. |
 | Send a modifier on its own | Click it, as you would press the real key: clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead. |

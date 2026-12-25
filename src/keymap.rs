@@ -48,6 +48,11 @@ const DEAD_LABELS: &[(&str, &str)] = &[
     ("dead_caron", "ˇ"),
     ("dead_cedilla", "¸"),
     ("dead_ogonek", "˛"),
+    ("dead_belowdot", "\u{323}"),
+    ("dead_belowmacron", "\u{331}"),
+    ("dead_hook", "\u{309}"),
+    ("dead_horn", "\u{31b}"),
+    ("dead_stroke", "/"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,9 +139,12 @@ impl SystemKeymap {
         (if shift { self.shift_mask } else { 0 }) | (if caps { self.lock_mask } else { 0 }) | (if level3 { self.level3_mask } else { 0 })
     }
 
-    /// Label for a physical key with the given modifiers.
-    pub fn label(&mut self, code: u16, shift: bool, caps: bool) -> Option<String> {
-        let mods = self.mods(shift, caps, false);
+    /// Label for a character key with the current on-screen modifiers.
+    pub fn label(&mut self, code: u16, shift: bool, caps: bool, altgr: bool) -> Option<String> {
+        // AltGr sends physical keys, so the local Caps toggle doesn't reach
+        // the system. Shift still selects the fourth level where available.
+        let level3 = altgr && self.level3_code == Some(KEY_RIGHTALT);
+        let mods = self.mods(shift, caps && !level3, level3);
         let sym = self.translate(code as u32 + XKB_OFFSET, mods);
         sym_label(sym)
     }
@@ -183,9 +191,8 @@ impl SystemKeymap {
 
     /// Whether the ISO key left of Z has a character (unshifted or shifted)
     /// that no key of the ANSI block shows: `< >` on German or French, `\ |`
-    /// on UK. AltGr levels don't count: they aren't labeled, so a character
-    /// reachable only through them (French Shift+AltGr+Z for `<`) is as good as
-    /// missing.
+    /// on UK. Keep the dedicated key even if an AltGr combination can
+    /// also produce the character (French Shift+AltGr+Z for `<`).
     pub fn needs_iso_key(&mut self) -> bool {
         let iso = crate::layout::KEY_102ND as u32 + XKB_OFFSET;
         let ansi: Vec<u32> = self.common_codes.iter().map(|&c| c as u32 + XKB_OFFSET).collect();
@@ -486,9 +493,9 @@ mod tests {
     #[test]
     fn labels_and_dead_key_press() {
         let mut km = keymap_for("de", "");
-        assert_eq!(km.label(21, false, false).as_deref(), Some("z"));
-        assert_eq!(km.label(12, true, false).as_deref(), Some("?"));
-        assert_eq!(km.label(13, false, false).as_deref(), Some("´"));
+        assert_eq!(km.label(21, false, false, false).as_deref(), Some("z"));
+        assert_eq!(km.label(12, true, false, false).as_deref(), Some("?"));
+        assert_eq!(km.label(13, false, false, false).as_deref(), Some("´"));
         // dead acute then e -> é
         assert!(matches!(km.press(13, false, false), Typed::Pending));
         match km.press(18, false, false) {
@@ -498,6 +505,37 @@ mod tests {
         match km.press(18, true, false) {
             Typed::Text(t) => assert_eq!(t, "E"),
             _ => panic!("expected E"),
+        }
+    }
+
+    #[test]
+    fn altgr_labels_follow_the_layout_and_leave_composition_alone() {
+        let mut km = keymap_for("us,de", "");
+        km.set_group(1);
+        assert_eq!(km.label(16, false, false, true).as_deref(), Some("@"));
+        assert_eq!(km.label(18, false, false, true).as_deref(), Some("€"));
+        assert!(matches!(km.press(13, false, false), Typed::Pending));
+        assert_eq!(km.label(26, false, false, true).as_deref(), Some("¨"));
+        assert!(matches!(km.press(18, false, false), Typed::Text(t) if t == "é"));
+        km.set_group(0);
+        assert_eq!(km.label(16, false, false, true).as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn altgr_labels_use_shift_but_not_local_caps() {
+        let mut km = keymap_for("pl", "");
+        for caps in [false, true] {
+            assert_eq!(km.label(30, false, caps, true).as_deref(), Some("ą"));
+            assert_eq!(km.label(30, true, caps, true).as_deref(), Some("Ą"));
+        }
+        assert_eq!(km.label(30, false, true, false).as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn altgr_dead_keys_have_labels() {
+        for name in ["dead_belowdot", "dead_belowmacron", "dead_hook", "dead_horn", "dead_stroke"] {
+            let sym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
+            assert!(sym_label(sym).is_some_and(|s| !s.is_empty()), "{name}");
         }
     }
 

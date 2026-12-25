@@ -351,6 +351,15 @@ class Display:
         w, h = self.size
         return round((6 + x * (w - 12) / 15) * 256), round((6 + y * (h - 12) / 5.8) * 256)
 
+    def label_pixels(self, key):
+        """The central 32 x 32 pixels of a key at the default size."""
+        x, y = (coord // 256 for coord in self.pos(key))
+        _, _, stride, pixels = self.image
+        return b"".join(
+            pixels[row * stride + (x - 16) * 4 : row * stride + (x + 16) * 4]
+            for row in range(y - 16, y + 16)
+        )
+
     def click(self, key, right=False, hold=0, touch=False):
         x, y = self.pos(key)
         commits = self.commits
@@ -496,6 +505,35 @@ def run_checks(binary, data):
             check(
                 "Hold C after arming Ctrl with " + ("touch" if touch else "mouse"), t.events, shortcut
             )
+
+    # Watch A without touching or hovering over it. Compare frames from the
+    # same run, after clicks: the initial frame can precede the keymap.
+    with app(layout="pl") as t:
+        t.click("shift", right=True)
+        shifted = t.label_pixels("a")
+        t.click("shift")
+        plain = t.label_pixels("a")
+        t.click("altgr", right=True)
+        altgr = t.label_pixels("a")
+        check("Arming AltGr changes a to ą", altgr not in (plain, shifted), True)
+        t.click("e")
+        check("One-shot AltGr labels clear after typing", t.label_pixels("a") == plain, True)
+        t.click("altgr", right=True)
+        t.click("altgr", right=True)
+        t.click("shift", right=True)
+        check("Shift with locked AltGr shows Ą", t.label_pixels("a") not in (plain, shifted, altgr), True)
+        t.click("e")
+        check("Only Shift clears after typing", t.label_pixels("a") == altgr, True)
+        t.click("altgr")
+        check("Unlocking AltGr restores the labels", t.label_pixels("a") == plain, True)
+        commits = t.commits
+        fingers(t, ("down", 1, "altgr"), ("down", 2, "e"), ("up", 2))
+        t.settle(commits)
+        check("A finger holding AltGr keeps the labels", t.label_pixels("a") == altgr, True)
+        commits = t.commits
+        fingers(t, ("up", 1))
+        t.settle(commits)
+        check("Lifting the finger restores the labels", t.label_pixels("a") == plain, True)
 
     # Slot numbers are zero based. The dictionary puts "I'll" in slot 0 and "don't" in
     # slot 1 after typing letter by letter.

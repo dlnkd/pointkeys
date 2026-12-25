@@ -1427,6 +1427,7 @@ impl App {
         let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
         let shift = self.typing.shift_active();
         let caps = self.typing.caps();
+        let altgr = self.typing.mods().is_active(layout::MOD_ALT_R);
         let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
 
         for &(rect, target) in &self.hits.clone() {
@@ -1449,7 +1450,7 @@ impl App {
                     match key.kind {
                         Kind::Resize => continue,
                         Kind::Char => {
-                            let label = self.keymap.as_mut().and_then(|km| km.label(key.code, shift, caps)).unwrap_or_default();
+                            let label = self.keymap.as_mut().and_then(|km| km.label(key.code, shift, caps, altgr)).unwrap_or_default();
                             (p.key, label)
                         }
                         Kind::Space => {
@@ -1529,7 +1530,9 @@ impl App {
             if hovered && !empty_suggestion {
                 self.renderer.stroke_round_rect(pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, p.accent);
             }
-            if self.draw_icon(pixmap, &label, x, y, w, h, f) {
+            // AltGr can type literal arrows. Only controls get navigation icons.
+            let character = matches!(target, Target::Key(r, i) if self.rows[r][i].kind == Kind::Char);
+            if !character && self.draw_icon(pixmap, &label, x, y, w, h, f) {
                 continue;
             }
             if let Some(logo) = logo {
