@@ -57,6 +57,7 @@ Choose another under **Theme** in the tray menu. **Match system theme** uses you
 | Use two fingers on a touch screen | Hold Ctrl with one finger. Tap A and then C with the other to select all and copy. Lift the finger on Ctrl to stop using it. |
 | Use a modifier (Shift, Ctrl, Alt, AltGr, Super) | All modifiers work the same way. **Long-press** (half a second) or **right-click** it to arm it for the next key only: right-click Super, then click E, to send Super+E. Do it **again** to lock it (it shows a bright ring). Do it a third time, or click it, to turn it off. |
 | Send a modifier on its own | Click it, as you would press the real key: clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead. |
+| Find the Super key | It shows the logo of your application launcher, as the panel does: Plasma's logo, or the one that your distribution or you chose for the launcher. If PointKeys can't find that logo, the key says Super. |
 | Accept a suggestion | Click it. It types the rest of the word and a space. If you then type `.` `,` `!` `?` `;` or `:`, the space is removed: you get "hello." and not "hello .". |
 | Undo a misclick on the number row | The number row is right below the suggestions. If you hit a number or symbol key instead of a suggestion, press Backspace right after it: the suggestions come back, for the word you were typing or for the next word. |
 | Accept a next word | After a word and a space, click one of the words in the strip. It types the word and a space, like a suggestion. Punctuation, Enter or Backspace clears the strip. |
@@ -181,7 +182,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
 | `src/uinput.rs` | Virtual keyboard device through `/dev/uinput`. If it can't be opened, it tries again when a key needs it |
 | `src/tray.rs` | Tray icon and menu; About dialog (with kdialog) |
-| `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; sends notifications; has KWin start a copy that was started by hand |
+| `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; sends notifications; has KWin start a copy that was started by hand; finds the launcher's logo for the Super key |
 | `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--quit` |
 | `src/config.rs` | Settings file |
 | `data/words.txt` | Word list with frequencies, for suggestions |

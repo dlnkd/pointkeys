@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fontdue::{Font, FontSettings, Metrics};
-use tiny_skia::{FillRule, Mask, Paint, PathBuilder, PixmapMut, Rect, Transform};
+use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
@@ -23,6 +23,73 @@ pub struct Renderer {
     other_for: HashMap<char, Option<usize>>,
     glyphs: HashMap<(char, u32), (Metrics, Vec<u8>)>,
     glyph_bytes: usize,
+}
+
+/// A picture on a key: the logo of the application launcher, on Super.
+pub struct Picture {
+    image: Pixmap,
+    /// One shade of grey all over, as an icon made for a panel is: Plasma's
+    /// own logo comes dark grey. A panel draws such an icon in the colour of
+    /// its text, and so does a key, or it wouldn't show on a dark one. A logo
+    /// with a colour keeps it, also if it's the only one (Arch's blue).
+    grey: bool,
+}
+
+impl Picture {
+    /// From PNG data. One that is larger than `largest` pixels is made that
+    /// size once, so that drawing never has to go through a huge image.
+    pub fn from_png(png: &[u8], largest: u32) -> Option<Picture> {
+        let image = Pixmap::decode_png(png).ok()?;
+        let image = if image.width().max(image.height()) > largest { shrunk(&image, largest)? } else { image };
+        let mut solid = image.pixels().iter().filter(|pixel| pixel.alpha() > 127).map(|pixel| pixel.demultiply());
+        // With nothing solid in it, there is nothing to show.
+        let first = solid.next()?;
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 24;
+        let grey = near(first.red(), first.green())
+            && near(first.green(), first.blue())
+            && solid.all(|c| near(c.red(), first.red()) && near(c.green(), first.green()) && near(c.blue(), first.blue()));
+        Some(Picture { image, grey })
+    }
+
+    /// Draw it centred on (cx, cy), its longer side `size` pixels: in `ink`
+    /// if it is grey, and in its own colours if not.
+    pub fn draw(&self, pixmap: &mut PixmapMut, cx: f32, cy: f32, size: f32, ink: Rgba) {
+        let Some(mut small) = shrunk(&self.image, size.round() as u32) else { return };
+        if self.grey {
+            for pixel in small.pixels_mut() {
+                let alpha = u32::from(pixel.alpha()) * u32::from(ink.3) / 255;
+                let part = |channel: u8| (u32::from(channel) * alpha / 255) as u8;
+                *pixel = PremultipliedColorU8::from_rgba(part(ink.0), part(ink.1), part(ink.2), alpha as u8).unwrap_or(*pixel);
+            }
+        }
+        let (left, top) = (cx - small.width() as f32 / 2.0, cy - small.height() as f32 / 2.0);
+        pixmap.draw_pixmap(left.round() as i32, top.round() as i32, small.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+}
+
+/// `image` with its longer side `size` pixels, or as it is if that is more
+/// than it has. Each pixel is the average of those it stands for: scaling
+/// that looks at a few of them makes a small logo ragged.
+fn shrunk(image: &Pixmap, size: u32) -> Option<Pixmap> {
+    let (width, height) = (image.width(), image.height());
+    let size = size.min(width.max(height));
+    let (w, h) = ((width * size / width.max(height)).max(1), (height * size / width.max(height)).max(1));
+    let mut small = Pixmap::new(w, h)?;
+    let from = image.pixels();
+    for (i, pixel) in small.pixels_mut().iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let (columns, rows) = (x * width / w..(x + 1) * width / w, y * height / h..(y + 1) * height / h);
+        let count = columns.len() as u32 * rows.len() as u32;
+        let mut sum = [0u32; 4];
+        for part in rows.flat_map(|row| &from[(row * width + columns.start) as usize..(row * width + columns.end) as usize]) {
+            for (sum, channel) in sum.iter_mut().zip([part.red(), part.green(), part.blue(), part.alpha()]) {
+                *sum += u32::from(channel);
+            }
+        }
+        let [red, green, blue, alpha] = sum.map(|sum| (sum / count) as u8);
+        *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha)?;
+    }
+    Some(small)
 }
 
 /// A font file that fontdue hasn't loaded. It would read every glyph, which
@@ -385,6 +452,69 @@ mod tests {
                 assert!((a - b).abs() <= 0.5 + b * 0.04, "{a} and {b} pixels of ink for {at}");
             }
         }
+    }
+
+    /// A picture of `width` by `height` pixels as PNG data: `left` in its left half and `right` in the other.
+    fn png(width: u32, height: u32, left: tiny_skia::Color, right: tiny_skia::Color) -> Vec<u8> {
+        let mut image = tiny_skia::Pixmap::new(width, height).unwrap();
+        for (half, colour) in [(0.0, left), (width as f32 / 2.0, right)] {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(colour);
+            let half = tiny_skia::Rect::from_xywh(half, 0.0, width as f32 / 2.0, height as f32).unwrap();
+            image.fill_rect(half, &paint, tiny_skia::Transform::identity(), None);
+        }
+        image.encode_png().unwrap()
+    }
+
+    /// The colour at (x, y) after `picture` is drawn 20 pixels large in the middle of 40 by 40 black pixels.
+    fn drawn(picture: &super::Picture, x: u32, y: u32) -> (u8, u8, u8) {
+        let mut key = tiny_skia::Pixmap::new(40, 40).unwrap();
+        key.fill(tiny_skia::Color::BLACK);
+        picture.draw(&mut key.as_mut(), 20.0, 20.0, 20.0, super::Rgba(250, 240, 230, 255));
+        let pixel = key.pixel(x, y).unwrap();
+        (pixel.red(), pixel.green(), pixel.blue())
+    }
+
+    #[test]
+    fn a_grey_logo_is_drawn_in_the_colour_of_the_text() {
+        use tiny_skia::Color;
+        let (grey, clear) = (Color::from_rgba8(35, 38, 41, 255), Color::TRANSPARENT);
+        // As Plasma's own logo comes: dark grey, for a light panel.
+        let picture = super::Picture::from_png(&png(160, 160, grey, clear), 160).unwrap();
+        assert!(picture.grey);
+        assert_eq!(drawn(&picture, 15, 20), (250, 240, 230));
+        // Its clear half, and the key around it, stay as they were.
+        assert_eq!(drawn(&picture, 25, 20), (0, 0, 0));
+        assert_eq!(drawn(&picture, 5, 20), (0, 0, 0));
+        // One with colours of its own keeps them, and so does one with a
+        // single colour that isn't grey.
+        let picture =
+            super::Picture::from_png(&png(160, 160, Color::from_rgba8(200, 0, 0, 255), Color::from_rgba8(0, 0, 200, 255)), 160).unwrap();
+        assert!(!picture.grey);
+        assert_eq!((drawn(&picture, 15, 20), drawn(&picture, 25, 20)), ((200, 0, 0), (0, 0, 200)));
+        let blue = Color::from_rgba8(23, 147, 209, 255);
+        let picture = super::Picture::from_png(&png(160, 160, blue, clear), 160).unwrap();
+        assert_eq!((picture.grey, drawn(&picture, 15, 20)), (false, (23, 147, 209)));
+        // Grey with something else isn't grey all over.
+        assert!(!super::Picture::from_png(&png(160, 160, grey, blue), 160).unwrap().grey);
+        // Nothing to show.
+        assert!(super::Picture::from_png(&png(16, 16, clear, clear), 160).is_none());
+        assert!(super::Picture::from_png(b"not a picture", 160).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_made_smaller_by_averaging() {
+        use tiny_skia::Color;
+        // A huge one is made smaller once, when it is read, and keeps its shape.
+        let wide = super::Picture::from_png(&png(800, 400, Color::WHITE, Color::WHITE), 160).unwrap();
+        assert_eq!((wide.image.width(), wide.image.height()), (160, 80));
+        // Half black and half white: where both fall into one pixel, it is grey.
+        let halves = tiny_skia::Pixmap::decode_png(&png(6, 2, Color::BLACK, Color::WHITE)).unwrap();
+        let small = super::shrunk(&halves, 3).unwrap();
+        assert_eq!((small.width(), small.height()), (3, 1));
+        assert_eq!(small.pixels().iter().map(|pixel| pixel.red()).collect::<Vec<_>>(), [0, 127, 255]);
+        // Never made larger than it is.
+        assert_eq!(super::shrunk(&halves, 50).unwrap().width(), 6);
     }
 
     #[test]

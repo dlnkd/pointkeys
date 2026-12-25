@@ -1,8 +1,10 @@
 //! Desktop state over D-Bus: the active keyboard layout (KDE's org.kde.keyboard;
 //! an unfocused client never receives the layout group on wl_keyboard) and the
 //! light/dark preference and the KDE colour scheme (xdg-desktop-portal). And
-//! KWin's virtual keyboard setting, to have KWin start a copy started by hand.
+//! KWin's virtual keyboard setting, to have KWin start a copy started by hand,
+//! and the logo of Plasma's application launcher, for the Super key.
 
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -29,9 +31,8 @@ const KWIN_START: Duration = Duration::from_secs(3);
 /// away for a moment and put it back, as install.sh does. Returns whether
 /// KWin's copy now runs (and shows, if `show`): if not, this one carries on.
 pub fn start_as_input_method(show: bool) -> bool {
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
     // Another desktop can have a kwinrc left from Plasma, but no KWin to read it.
-    if var("WAYLAND_DISPLAY").is_empty() || !var("XDG_CURRENT_DESKTOP").split(':').any(|desktop| desktop == "KDE") {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty()) || !on_plasma() {
         return false;
     }
     let setting = |key: &str| {
@@ -67,6 +68,94 @@ pub fn start_as_input_method(show: bool) -> bool {
         let _ = crate::ipc::send("show");
     }
     started
+}
+
+fn on_plasma() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| desktops.split(':').any(|desktop| desktop == "KDE"))
+}
+
+/// The side, in pixels, at which `launcher_logo` has the logo drawn: more
+/// than a key ever shows of it.
+pub const LOGO_SIZE: u32 = 160;
+
+/// Look for the picture on the button of Plasma's application launcher,
+/// for the Super key: a click on that key opens the launcher, and on a real
+/// keyboard that key has a logo too, not a name. Not on the main thread: it
+/// runs two programs.
+pub fn find_launcher_logo(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        if let Some(png) = launcher_logo(true) {
+            let _ = tx.send(Msg::LauncherLogo(png));
+        }
+    });
+}
+
+/// That picture as PNG data: the icon chosen for a launcher in a panel
+/// (with `chosen`: a distribution or the user can set one), or else Plasma's
+/// own. None on another desktop, or if no such icon can be found or drawn.
+pub fn launcher_logo(chosen: bool) -> Option<Vec<u8>> {
+    if !on_plasma() {
+        return None;
+    }
+    let panels = crate::config::config_dir().with_file_name("plasma-org.kde.plasma.desktop-appletsrc");
+    let panels = if chosen { std::fs::read_to_string(panels).unwrap_or_default() } else { String::new() };
+    launcher_icons(&panels).into_iter().chain(["start-here-kde-symbolic", "start-here-kde"]).find_map(icon_png)
+}
+
+/// The icons chosen for the launchers in Plasma's panels: a name in the icon
+/// theme, or an image file. In the panels' settings, a launcher has a group
+/// with its `plugin`, and its icon in that group's `[Configuration][General]`
+/// if it isn't the default one.
+fn launcher_icons(panels: &str) -> Vec<&str> {
+    const LAUNCHERS: [&str; 3] = ["org.kde.plasma.kickoff", "org.kde.plasma.kicker", "org.kde.plasma.kickerdash"];
+    let mut group = "";
+    let mut entries = Vec::new();
+    for line in panels.lines().map(str::trim) {
+        if line.starts_with('[') {
+            group = line;
+        } else if let Some((key, value)) = line.split_once('=') {
+            entries.push((group, key, value));
+        }
+    }
+    let launchers: Vec<String> = entries
+        .iter()
+        .filter(|(_, key, value)| *key == "plugin" && LAUNCHERS.contains(value))
+        .map(|(group, ..)| format!("{group}[Configuration][General]"))
+        .collect();
+    let chosen = entries.iter().filter(|(group, key, value)| *key == "icon" && !value.is_empty() && launchers.iter().any(|l| l == group));
+    chosen.map(|&(.., value)| value).collect()
+}
+
+/// The icon `name` as PNG data: a name in the icon theme, or an image file.
+/// The theme's icons are SVG, which PointKeys can't read, so Plasma's own
+/// tools find the file and draw it. They put nothing on the screen, and
+/// "offscreen" keeps them from connecting to it.
+fn icon_png(name: &str) -> Option<Vec<u8>> {
+    let tool = |program: &str| {
+        let mut tool = Command::new(program);
+        tool.env("QT_QPA_PLATFORM", "offscreen");
+        tool
+    };
+    let file = if name.starts_with('/') {
+        PathBuf::from(name)
+    } else {
+        // It prints nothing for a name that the theme doesn't have.
+        let found = tool("kiconfinder6").arg(name).output().ok()?;
+        PathBuf::from(String::from_utf8(found.stdout).ok()?.trim())
+    };
+    match file.extension()?.to_str()? {
+        "png" => std::fs::read(file).ok(),
+        "svg" | "svgz" => {
+            let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+            let png = folder.join(format!("pointkeys-logo-{}.png", std::process::id()));
+            let size = LOGO_SIZE.to_string();
+            let drawn = tool("ksvgtopng").args([&size, &size]).arg(&file).arg(&png).status().is_ok_and(|status| status.success());
+            let data = std::fs::read(&png).ok().filter(|_| drawn);
+            let _ = std::fs::remove_file(&png);
+            data
+        }
+        _ => None,
+    }
 }
 
 /// Whether the desktop file at `path` starts this very program. KWin's
@@ -282,4 +371,24 @@ fn send_notification(summary: String, body: String, timeout_ms: i32) {
             eprintln!("pointkeys: could not show a notification ({err})");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_launcher_icon_is_read_from_the_panels_settings() {
+        let panels = "[Containments][2][Applets][3]\nimmutability=1\nplugin=org.kde.plasma.kickoff\n\n\
+                      [Containments][2][Applets][3][Configuration]\npopupHeight=509\n\n\
+                      [Containments][2][Applets][3][Configuration][General]\nfavoritesPortedToKAstats=true\nicon=start-here\n\n\
+                      [Containments][2][Applets][4]\nplugin=org.kde.plasma.folder\n\n\
+                      [Containments][2][Applets][4][Configuration][General]\nicon=folder-favorites\n\n\
+                      [Containments][8][Applets][30]\nplugin=org.kde.plasma.kicker\n\n\
+                      [Containments][8][Applets][30][Configuration][General]\nicon=/home/me/logo.png\n";
+        assert_eq!(super::launcher_icons(panels), ["start-here", "/home/me/logo.png"]);
+        // The default icon isn't in the settings.
+        let default = "[Containments][2][Applets][3]\nplugin=org.kde.plasma.kickoff\n\n\
+                       [Containments][2][Applets][3][Configuration][General]\nfavoritesPortedToKAstats=true\n";
+        assert!(super::launcher_icons(default).is_empty());
+        assert!(super::launcher_icons("").is_empty());
+    }
 }

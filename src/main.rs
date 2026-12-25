@@ -38,6 +38,8 @@ pub enum Msg {
     Group(u32),
     /// The tray menu is opening: drop the keyboard below it.
     TrayMenuOpened,
+    /// The picture on the application launcher's button, as PNG data.
+    LauncherLogo(Vec<u8>),
 }
 
 const USAGE: &str = "Usage: pointkeys [--toggle | --show | --hide | --quit | --version]\n\

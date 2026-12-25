@@ -59,7 +59,7 @@ use crate::keys::Keys;
 use crate::layout::{self, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
 use crate::predict::{self, Predictor};
-use crate::render::{Renderer, Rgba, rgba_to_argb};
+use crate::render::{Picture, Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
 use crate::theme::{DARK, LIGHT, Palette};
 use crate::typing::{Output, Typing, Unconfirmed};
@@ -204,6 +204,10 @@ pub struct App {
     config: Config,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     renderer: Renderer,
+    /// The logo of Plasma's application launcher, which the Super key shows
+    /// once `kde::find_launcher_logo` has found it. Until then, and if it
+    /// finds none, the key says Super.
+    launcher_logo: Option<Picture>,
     hits: Vec<(Rect, Target)>,
     /// Desktop prefers dark (from the portal); used when the theme follows the system.
     system_dark: bool,
@@ -432,6 +436,7 @@ pub fn run(mode: Mode) -> bool {
     let config = match &mode {
         Mode::Keyboard { .. } => {
             ipc::listen(tx.clone());
+            kde::find_launcher_logo(tx.clone());
             kde::watch_layout(tx.clone());
             kde::watch_color_scheme(tx.clone());
             if input_panel.is_some() {
@@ -535,6 +540,9 @@ pub fn run(mode: Mode) -> bool {
         config,
         tray,
         renderer: Renderer::new(),
+        // A picture for the README shows Plasma's own logo, whatever this
+        // computer's launcher has.
+        launcher_logo: if keyboard { None } else { kde::launcher_logo(false).and_then(|png| Picture::from_png(&png, kde::LOGO_SIZE)) },
         hits: Vec::new(),
         system_dark: true,
         system_colors: if matches!(mode, Mode::Render { theme: ThemeChoice::SystemColors, .. }) { kde::system_colors_now() } else { None },
@@ -663,6 +671,10 @@ impl App {
             }
             Msg::SystemColors(palette) => {
                 self.system_colors = palette;
+                self.dirty = true;
+            }
+            Msg::LauncherLogo(png) => {
+                self.launcher_logo = Picture::from_png(&png, kde::LOGO_SIZE);
                 self.dirty = true;
             }
             Msg::AutoShow(on) => {
@@ -1427,9 +1439,13 @@ impl App {
             // An armed or locked modifier keeps its colour while held or
             // hovered, so a long press shows its result at once.
             let mut keep_fill = false;
+            let mut logo = None;
             let (mut fill, label): (Rgba, String) = match target {
                 Target::Key(r, i) => {
                     let key = self.rows[r][i];
+                    if key.code == layout::MOD_SUPER_L {
+                        logo = self.launcher_logo.as_ref();
+                    }
                     match key.kind {
                         Kind::Resize => continue,
                         Kind::Char => {
@@ -1514,6 +1530,12 @@ impl App {
                 self.renderer.stroke_round_rect(pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, p.accent);
             }
             if self.draw_icon(pixmap, &label, x, y, w, h, f) {
+                continue;
+            }
+            if let Some(logo) = logo {
+                // An icon has a margin of its own inside its square. At this
+                // size, Plasma's logo is about as wide as "Ctrl" beside it.
+                logo.draw(pixmap, x + w / 2.0, y + h / 2.0, font_px * 1.5, text_color);
                 continue;
             }
             if !label.is_empty() {
