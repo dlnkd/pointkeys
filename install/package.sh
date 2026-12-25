@@ -43,7 +43,8 @@ mkdir -p "$stage/$name/data" "$stage/$name/install" dist
 cp "$bin" README.md LICENSE "$stage/$name/"
 cp data/words.txt data/next.txt "$stage/$name/data/"
 cp install/install.sh install/70-pointkeys-uinput.rules "$stage/$name/install/"
-tar czf "dist/$name.tar.gz.part" -C "$stage" "$name"
+# Owner 0 and no user or group names, whoever builds the archive.
+tar czf "dist/$name.tar.gz.part" --owner=0 --group=0 --numeric-owner -C "$stage" "$name"
 
 # Check the archive itself, not the build: unpack it on old systems and run
 # the binary there (glibc 2.36, 2.35, and 2.34 on AlmaLinux 9: the minimum).
