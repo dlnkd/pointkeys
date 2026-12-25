@@ -1,6 +1,6 @@
 [package]
 name = "pointkeys"
-version = "0.5.9-rc.2"
+version = "0.5.9"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"

@@ -59,6 +59,7 @@ Choose another under **Theme** in the tray menu. **Match system theme** uses you
 | Send a modifier on its own | Click it, as you would press the real key: clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead. |
 | Find the Super key | It shows the logo of your application launcher, as the panel does: Plasma's logo, or the one that your distribution or you chose for the launcher. If PointKeys can't find that logo, the key says Super. |
 | Accept a suggestion | Click it. It types the rest of the word and a space. If you then type `.` `,` `!` `?` `;` or `:`, the space is removed: you get "hello." and not "hello .". |
+| Keep typing after a correction | After choosing a correction such as `I'll` for `ill`, keep the pointer on the keyboard to use the next suggestion or replace the space with punctuation. In a Wayland text field, moving the pointer off the keyboard clears those suggestions and keeps the space, even if you move back without clicking. |
 | Undo a misclick on the number row | The number row is right below the suggestions. If you hit a number or symbol key instead of a suggestion, press Backspace right after it: the suggestions come back, for the word you were typing or for the next word. |
 | Accept a next word | After a word and a space, click one of the words in the strip. It types the word and a space, like a suggestion. Punctuation, Enter or Backspace clears the strip. |
 | Move the keyboard | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or drag anywhere with the middle mouse button. |
@@ -88,17 +89,21 @@ Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux, Kubun
 
 This works on any x86_64 distribution with Plasma 6 on Wayland, including Arch, Bazzite and SteamOS, apart from musl-based ones such as Alpine. It needs no Rust and no root: everything goes in your home folder.
 
-1. Download `pointkeys-0.5.8-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
+1. Download `pointkeys-0.5.9-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
 2. Unpack it, and run the installer in the unpacked folder:
 
 ```sh
 cd ~/Downloads
-tar xzf pointkeys-0.5.8-x86_64-linux.tar.gz
-cd pointkeys-0.5.8-x86_64-linux
+tar xzf pointkeys-0.5.9-x86_64-linux.tar.gz
+cd pointkeys-0.5.9-x86_64-linux
 ./install/install.sh   # installs to ~/.local; see "What the install does" below
 ```
 
 The binary needs glibc 2.34 or newer, which every distribution with Plasma 6 has, except musl-based ones such as Alpine: [build from source](#from-source) there.
+
+### Switching from a distribution package
+
+If your distribution installed PointKeys, use its package manager for updates. If you also install a per-user copy, Plasma may show a single PointKeys entry while KWin still has the system copy selected. To switch to the per-user copy, open **System Settings → Keyboard → Virtual Keyboard**, select **None**, click **Apply**, then select **PointKeys** and click **Apply** again. Check **About** in the tray menu for the running version and confirm **Show when a text field is selected** is available.
 
 ### Updating a per-user install
 
