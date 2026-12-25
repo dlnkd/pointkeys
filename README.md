@@ -90,13 +90,13 @@ Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux, Kubun
 
 This works on any x86_64 distribution with Plasma 6 on Wayland, including Arch, Bazzite and SteamOS, apart from musl-based ones such as Alpine. It needs no Rust and no root: everything goes in your home folder.
 
-1. Download `pointkeys-0.5.9-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
+1. Download `pointkeys-0.5.10-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
 2. Unpack it, and run the installer in the unpacked folder:
 
 ```sh
 cd ~/Downloads
-tar xzf pointkeys-0.5.9-x86_64-linux.tar.gz
-cd pointkeys-0.5.9-x86_64-linux
+tar xzf pointkeys-0.5.10-x86_64-linux.tar.gz
+cd pointkeys-0.5.10-x86_64-linux
 ./install/install.sh   # installs to ~/.local; see "What the install does" below
 ```
 
