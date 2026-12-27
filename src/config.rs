@@ -38,7 +38,10 @@ pub struct Config {
     pub y: i32,
     pub width: u32,
     pub height: u32,
-    pub opacity: f32,
+    /// How solid the keys are. The panel behind them fades along.
+    pub key_opacity: f32,
+    /// How solid the panel is while the keys are fully solid. Not saved.
+    pub panel_opacity: f32,
     pub suggestions: bool,
     /// Learn from typing to rank suggestions (only while suggestions are on).
     pub learning: bool,
@@ -52,6 +55,7 @@ pub struct Config {
 /// Below this, the letters are hard to read over a window as light (or, with
 /// a light theme, as dark) as they are.
 const MIN_OPACITY: f32 = 0.5;
+const PANEL_OPACITY: f32 = 0.88;
 
 impl Default for Config {
     fn default() -> Self {
@@ -60,7 +64,8 @@ impl Default for Config {
             y: 45,
             width: 936,
             height: 343,
-            opacity: 0.95,
+            key_opacity: 1.0,
+            panel_opacity: PANEL_OPACITY,
             suggestions: true,
             learning: true,
             function_row: false,
@@ -153,7 +158,13 @@ impl Config {
                 "y" => config.y = value.parse().unwrap_or(config.y),
                 "width" => config.width = value.parse().unwrap_or(config.width),
                 "height" => config.height = value.parse().unwrap_or(config.height),
-                "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(MIN_OPACITY, 1.0),
+                "key_opacity" => config.key_opacity = value.parse().unwrap_or(config.key_opacity).clamp(MIN_OPACITY, 1.0),
+                // Until 0.5.11 this was the panel's, and the keys were solid.
+                // Keep the panel as it was, as far as the keys can follow.
+                "opacity" => {
+                    let panel = value.parse().unwrap_or(PANEL_OPACITY);
+                    config.key_opacity = ((panel / PANEL_OPACITY * 100.0).round() / 100.0).clamp(MIN_OPACITY, 1.0);
+                }
                 "suggestions" => config.suggestions = value == "true",
                 "learning" => config.learning = value == "true",
                 "function_row" => config.function_row = value == "true",
@@ -166,24 +177,24 @@ impl Config {
         config
     }
 
-    /// Change the opacity by `percent`, in whole percents. Returns the part of
+    /// Change the keys' opacity by `percent`, in whole percents. Returns the part of
     /// a percent left over, for the next call: a high-resolution wheel sends
     /// many small steps.
     pub fn change_opacity(&mut self, percent: f32) -> f32 {
         let whole = percent.trunc();
-        self.opacity = (((self.opacity * 100.0).round() + whole) / 100.0).clamp(MIN_OPACITY, 1.0);
+        self.key_opacity = (((self.key_opacity * 100.0).round() + whole) / 100.0).clamp(MIN_OPACITY, 1.0);
         percent - whole
     }
 
     pub fn save(&self) {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\ntheme = {}\nstart_visible = {}\n",
+            "x = {}\ny = {}\nwidth = {}\nheight = {}\nkey_opacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\ntheme = {}\nstart_visible = {}\n",
             self.x,
             self.y,
             self.width,
             self.height,
-            self.opacity,
+            self.key_opacity,
             self.suggestions,
             self.learning,
             self.function_row,
@@ -212,14 +223,14 @@ mod tests {
     fn opacity_changes_in_whole_percents_and_keeps_the_rest() {
         let mut config = Config::default();
         assert_eq!(config.change_opacity(-5.0), 0.0);
-        assert_eq!(config.opacity, 0.9);
+        assert_eq!(config.key_opacity, 0.95);
         // Eight steps of an eighth of a notch make one notch.
         let rest = (0..8).fold(0.0, |rest, _| config.change_opacity(rest + 5.0 / 8.0));
-        assert_eq!((config.opacity, rest), (0.95, 0.0));
+        assert_eq!((config.key_opacity, rest), (1.0, 0.0));
         config.change_opacity(50.0);
-        assert_eq!(config.opacity, 1.0);
+        assert_eq!(config.key_opacity, 1.0);
         config.change_opacity(-500.0);
-        assert_eq!(config.opacity, MIN_OPACITY);
+        assert_eq!(config.key_opacity, MIN_OPACITY);
     }
 
     #[test]

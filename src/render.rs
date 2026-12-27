@@ -265,8 +265,8 @@ impl Renderer {
     }
 
     /// Like `fill_round_rect`, but replaces what is below instead of covering
-    /// it: a see-through key on a see-through panel lets as much through as
-    /// the panel beside it.
+    /// it, so the panel doesn't show through a see-through key and make it
+    /// more solid.
     #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
     pub fn replace_round_rect(&self, pixmap: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
         let Some(path) = round_rect(x, y, w, h, r) else { return };

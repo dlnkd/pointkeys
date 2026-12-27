@@ -406,6 +406,11 @@ class Display:
         w, h, stride, data = self.image
         return data[(y + 14) * stride + (x - 14) * 4 + 3]
 
+    def panel_alpha(self):
+        """The alpha of the border left of the keys."""
+        w, h, stride, data = self.image
+        return data[h // 2 * stride + 3 * 4 + 3]
+
     def press_again(self):
         """Press and release with no movement: a button event has no position."""
         commits = self.commits
@@ -1419,17 +1424,28 @@ def run_checks(binary, data):
 
     def opacity(t):
         config = (t.home / ".config/pointkeys/config").read_text()
-        return next((line.split(" = ")[1] for line in config.splitlines() if line.startswith("opacity")), None)
+        return next((line.split(" = ")[1] for line in config.splitlines() if line.startswith("key_opacity")), None)
+
+    # Until 0.5.11 the saved opacity was the panel's, and the keys were solid.
+    for config, expected in (
+        ("", (255, 224)),
+        ("opacity = 0.88\n", (255, 224)),
+        ("opacity = 1\n", (255, 224)),
+        ("opacity = 0.66\n", (191, 168)),
+        ("opacity = 0.3\n", (127, 112)),
+    ):
+        with app(config=config) as t:
+            check(f"Key and panel alpha with {config.strip() or 'no setting'}", (t.alpha("w"), t.panel_alpha()), expected)
 
     # Scrolling over the move grip changes the opacity of the panel and keys.
     for seat in (7, 8, 9):
-        with app(seat=seat, config="opacity = 0.9\n") as t:
+        with app(seat=seat, config="key_opacity = 0.9\n") as t:
             t.scroll("w", 2)
-            check(f"Scroll over a key, seat {seat}", (opacity(t), t.alpha("w")), ("0.9", 229))
+            check(f"Scroll over a key, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("0.9", 229, 201))
             t.scroll("grip", 2)
-            check(f"Scroll down over the grip, seat {seat}", (opacity(t), t.alpha("w")), ("0.8", 204))
+            check(f"Scroll down over the grip, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("0.8", 204, 179))
             t.scroll("grip", -1)
-            check(f"Scroll up over the grip, seat {seat}", (opacity(t), t.alpha("w")), ("0.85", 216))
+            check(f"Scroll up over the grip, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("0.85", 216, 190))
             if seat >= 8:
                 for _ in range(8):
                     t.scroll("grip", 1 / 8)
@@ -1438,9 +1454,9 @@ def run_checks(binary, data):
                 t.scroll("grip", 1, natural=True)
                 check("Natural scrolling follows the wheel", opacity(t), "0.85")
             t.scroll("grip", 40)
-            check(f"Lowest opacity, seat {seat}", (opacity(t), t.alpha("w")), ("0.5", 127))
+            check(f"Lowest opacity, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("0.5", 127, 112))
             t.scroll("grip", -40)
-            check(f"Highest opacity, seat {seat}", (opacity(t), t.alpha("w")), ("1", 255))
+            check(f"Highest opacity, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("1", 255, 224))
             check(f"Scrolling types nothing, seat {seat}", t.events, [])
 
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)

@@ -449,7 +449,7 @@ pub fn run(mode: Mode) -> bool {
             Config::load()
         }
         // Default settings, so the image doesn't depend on anyone's config.
-        Mode::Render { theme, .. } => Config { theme: *theme, opacity: 1.0, ..Config::default() },
+        Mode::Render { theme, .. } => Config { theme: *theme, panel_opacity: 1.0, ..Config::default() },
     };
     // A hand-edited or damaged config can hold any size; a zero-sized
     // layer surface is never shown, and a huge one can't be allocated.
@@ -1439,8 +1439,9 @@ impl App {
         let p = self.palette();
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
 
-        let alpha = (self.config.opacity * 255.0) as u8;
-        let bg = Rgba(p.bg.0, p.bg.1, p.bg.2, alpha);
+        let key_alpha = (self.config.key_opacity * 255.0) as u8;
+        let panel_alpha = (self.config.key_opacity * self.config.panel_opacity * 255.0) as u8;
+        let bg = Rgba(p.bg.0, p.bg.1, p.bg.2, panel_alpha);
         self.renderer.fill_round_rect(pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
 
         // Size text from a main-row key, not the shorter function row.
@@ -1533,8 +1534,8 @@ impl App {
             } else if hovered && !empty_suggestion && !keep_fill {
                 fill = p.key_hover;
             }
-            // The key fades with the panel. Its label stays solid, to be readable.
-            self.renderer.replace_round_rect(pixmap, x, y, w, h, 6.0 * f, Rgba(fill.0, fill.1, fill.2, alpha));
+            // The key fades, but its label stays solid, to be readable.
+            self.renderer.replace_round_rect(pixmap, x, y, w, h, 6.0 * f, Rgba(fill.0, fill.1, fill.2, key_alpha));
             if locked_outline {
                 // Locked modifier: a bright ring inside the key.
                 let inset = 2.0 * f;
@@ -1814,9 +1815,9 @@ impl App {
         // Scrolling down is positive. With natural scrolling that is the wheel
         // turning up, but a level should follow the wheel.
         let up = if scroll.relative_direction == Some(wl_pointer::AxisRelativeDirection::Inverted) { notches } else { -notches };
-        let before = self.config.opacity;
+        let before = self.config.key_opacity;
         self.opacity_rest = self.config.change_opacity(self.opacity_rest + up * 5.0);
-        if self.config.opacity != before {
+        if self.config.key_opacity != before {
             self.config_dirty = true;
             self.dirty = true;
         }
