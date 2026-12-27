@@ -16,7 +16,7 @@ PointKeys was called **vboard-rs** until version 0.3.0. If you installed it unde
 
 ## Features
 
-- **Light on resources:** typically 20 to 25 MB of memory, a binary of about 4 MB, and no CPU use when idle. Layouts that need another font use more memory, especially with large CJK fonts. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
+- **Light on resources:** typically 20 to 25 MB of memory, a binary of about 4 MB, and no CPU use when idle. A larger keyboard or display scale needs more while it's showing: about 26 MB at 200%, and nearly 40 MB if you also make it very large. Turning off **Word suggestions** saves about 6 MB. Layouts that need another font use more memory, especially with large CJK fonts. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel** you can place anywhere. It stays on top, never takes focus from your app, and needs no window rules.
 - **Two ways to send keys:**
   - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`), if PointKeys is KWin's virtual keyboard (see [What the install does](#what-the-install-does)). This way it can type any character, whatever your layout.
@@ -90,13 +90,13 @@ Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux, Kubun
 
 This works on any x86_64 distribution with Plasma 6 on Wayland, including Arch, Bazzite and SteamOS, apart from musl-based ones such as Alpine. It needs no Rust and no root: everything goes in your home folder.
 
-1. Download `pointkeys-0.5.10-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
+1. Download `pointkeys-0.5.11-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
 2. Unpack it, and run the installer in the unpacked folder:
 
 ```sh
 cd ~/Downloads
-tar xzf pointkeys-0.5.10-x86_64-linux.tar.gz
-cd pointkeys-0.5.10-x86_64-linux
+tar xzf pointkeys-0.5.11-x86_64-linux.tar.gz
+cd pointkeys-0.5.11-x86_64-linux
 ./install/install.sh   # installs to ~/.local; see "What the install does" below
 ```
 
