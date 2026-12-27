@@ -119,6 +119,8 @@ impl Predictor {
         }
         self.words.sort_by(|a, b| a.key.cmp(&b.key));
         self.load_next();
+        // Reading the files leaves gaps, up to 3 MB when loading them again.
+        release_free_memory();
     }
 
     /// Free the word lists while suggestions are off. What was learned stays,
