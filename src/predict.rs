@@ -60,22 +60,22 @@ fn key_of(word: &str) -> String {
     word.chars().filter(|c| *c != '\'').flat_map(char::to_lowercase).collect()
 }
 
-impl Predictor {
-    pub fn load(paths: Paths) -> Self {
-        let mut words: Vec<Word> = paths
-            .words
-            .as_ref()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let (form, count) = line.split_once(' ')?;
-                let count: f32 = count.trim().parse().ok()?;
-                Some(Word { key: key_of(form), form: form.to_string(), base: count.max(1.0).ln() })
-            })
-            .collect();
-        words.sort_by(|a, b| a.key.cmp(&b.key));
+/// Give freed memory back to the system. The word lists are thousands of small
+/// strings, which glibc would otherwise keep for later.
+fn release_free_memory() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's own function, safe to call at any time from any thread.
+        unsafe { malloc_trim(0) };
+    }
+}
 
+impl Predictor {
+    /// Reads what was learned. Suggestions also need `load_dictionary`.
+    pub fn new(paths: Paths) -> Self {
         let learned = fs::read_to_string(&paths.learned)
             .unwrap_or_default()
             .lines()
@@ -95,9 +95,38 @@ impl Predictor {
             }
         }
 
-        let mut predictor = Predictor { words, next: HashMap::new(), learned, learned_next, use_learned: true, paths, dirty: false };
-        predictor.load_next();
-        predictor
+        Predictor { words: Vec::new(), next: HashMap::new(), learned, learned_next, use_learned: true, paths, dirty: false }
+    }
+
+    /// Read `words.txt` and `next.txt`, unless they are already loaded.
+    pub fn load_dictionary(&mut self) {
+        if !self.words.is_empty() {
+            return;
+        }
+        let path = self.paths.words.as_ref();
+        self.words = path
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (form, count) = line.split_once(' ')?;
+                let count: f32 = count.trim().parse().ok()?;
+                Some(Word { key: key_of(form), form: form.to_string(), base: count.max(1.0).ln() })
+            })
+            .collect();
+        if self.words.is_empty() {
+            eprintln!("pointkeys: no words.txt found; suggestions disabled");
+        }
+        self.words.sort_by(|a, b| a.key.cmp(&b.key));
+        self.load_next();
+    }
+
+    /// Free the word lists while suggestions are off. What was learned stays,
+    /// so it can still be saved or forgotten.
+    pub fn unload_dictionary(&mut self) {
+        self.words = Vec::new();
+        self.next = HashMap::new();
+        release_free_memory();
     }
 
     /// Read `next.txt`: "how to:8957 many:4371 ...".
@@ -136,10 +165,6 @@ impl Predictor {
             .take_while(|w| w.key == key)
             .position(|w| w.form == word || w.form.to_lowercase() == word.to_lowercase())
             .map(|i| start + i)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
     }
 
     /// Rank with learned words and pairs (on), or with the built-in
@@ -315,9 +340,15 @@ fn match_case(typed: &str, form: &str) -> String {
 mod tests {
     use super::*;
 
+    fn load(paths: Paths) -> Predictor {
+        let mut p = Predictor::new(paths);
+        p.load_dictionary();
+        p
+    }
+
     fn predictor() -> Predictor {
         let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
-        Predictor::load(Paths {
+        load(Paths {
             words: Some(data.join("words.txt")),
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/nonexistent/learned.txt"),
@@ -329,7 +360,7 @@ mod tests {
     fn forget_clears_memory_and_names_a_file_it_could_not_write() {
         let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
         // Under a file, so not even root can create the folder.
-        let mut p = Predictor::load(Paths {
+        let mut p = load(Paths {
             words: Some(data.join("words.txt")),
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/dev/null/learned.txt"),
@@ -344,7 +375,7 @@ mod tests {
         assert!(p.dirty);
 
         let dir = std::env::temp_dir().join(format!("pointkeys-forget-{}", std::process::id()));
-        let mut p = Predictor::load(Paths {
+        let mut p = load(Paths {
             words: Some(data.join("words.txt")),
             next: Some(data.join("next.txt")),
             learned: dir.join("learned.txt"),
@@ -355,6 +386,20 @@ mod tests {
         assert!(!p.dirty);
         assert_eq!(fs::read_to_string(dir.join("learned_next.txt")).unwrap(), "");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unloading_the_dictionary_keeps_what_was_learned() {
+        let mut p = predictor();
+        p.learn("hello");
+        p.learn_pair("hello", "world");
+        let before = (p.suggest("hel", None, 5), p.next_words("hello", 5));
+        p.unload_dictionary();
+        assert!(p.suggest("hel", None, 5).is_empty() && p.next_words("hello", 5).is_empty());
+        assert_eq!(p.learned["hello"], 1);
+        assert!(p.dirty);
+        p.load_dictionary();
+        assert_eq!((p.suggest("hel", None, 5), p.next_words("hello", 5)), before);
     }
 
     #[test]

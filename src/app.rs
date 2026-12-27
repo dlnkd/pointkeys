@@ -127,7 +127,9 @@ pub struct App {
     screen_locked: bool,
     /// The output the lock-screen panel was made for.
     lock_output: Option<wl_output::WlOutput>,
-    pool: Option<SlotPool>,
+    /// Shared memory for frames, and the frame size in bytes it was made for
+    /// (0 once a resize drag has drawn other sizes in it).
+    pool: Option<(SlotPool, usize)>,
     configured: bool,
     scale: i32,
     /// Fractional scaling (wp_fractional_scale_v1 + wp_viewporter): KWin's
@@ -464,14 +466,15 @@ pub fn run(mode: Mode) -> bool {
     };
     // Rendering uses the plain dictionary, never words learned from your typing.
     let learned = |name: &str| if keyboard { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
-    let mut predictor = Predictor::load(predict::Paths {
+    let mut predictor = Predictor::new(predict::Paths {
         words: data_file("words.txt"),
         next: data_file("next.txt"),
         learned: learned("learned.txt"),
         learned_next: learned("learned_next.txt"),
     });
-    if predictor.is_empty() {
-        eprintln!("pointkeys: no words.txt found; suggestions disabled");
+    // With suggestions off, the word lists would only take memory.
+    if config.suggestions {
+        predictor.load_dictionary();
     }
     predictor.set_use_learned(config.learning);
     let tray = if keyboard { tray::spawn(tx, &config, input_method.is_some()) } else { None };
@@ -618,6 +621,12 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
 
 // ---------------------------------------------------------------- behaviour
 
+/// The shared memory one frame takes. SlotPool rounds its slots up to 64 bytes;
+/// a pool even slightly smaller than that doubles for its first frame.
+fn frame_bytes(width: i32, height: i32) -> usize {
+    (width as usize * height as usize * 4).next_multiple_of(64)
+}
+
 impl App {
     fn handle_msg(&mut self, msg: Msg) {
         match msg {
@@ -636,6 +645,11 @@ impl App {
                 self.config_dirty = true;
                 // A word typed before the switch mustn't pair with one after it.
                 self.reset_field();
+                if on {
+                    self.predictor.load_dictionary();
+                } else {
+                    self.predictor.unload_dictionary();
+                }
                 self.update_suggestions();
                 self.update_tray();
             }
@@ -1366,10 +1380,14 @@ impl App {
         }
         // Draw straight into the shared buffer: no second full-size image,
         // which matters on a 4K screen at 200% (four times the pixels).
-        let mut pool = match self.pool.take() {
-            Some(pool) => pool,
-            None => match SlotPool::new((pw * ph * 4) as usize, &self.shm) {
-                Ok(pool) => pool,
+        // A pool only grows, so a resize drag leaves it larger than the frames
+        // need. Keep it during the drag, then start a new one of the right size.
+        let frame = frame_bytes(pw, ph);
+        let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
+        let (mut pool, made_for) = match self.pool.take().filter(|&(_, made_for)| resizing || made_for == frame) {
+            Some((pool, made_for)) => (pool, if made_for == frame { frame } else { 0 }),
+            None => match SlotPool::new(frame, &self.shm) {
+                Ok(pool) => (pool, frame),
                 Err(err) => {
                     eprintln!("pointkeys: shm pool: {err}");
                     return;
@@ -1377,17 +1395,17 @@ impl App {
             },
         };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else {
-            self.pool = Some(pool);
+            self.pool = Some((pool, made_for));
             return;
         };
         canvas.fill(0); // a reused slot still holds an older frame
         let Some(mut pixmap) = PixmapMut::from_bytes(canvas, pw as u32, ph as u32) else {
-            self.pool = Some(pool);
+            self.pool = Some((pool, made_for));
             return;
         };
         self.paint(&mut pixmap, f);
         rgba_to_argb(canvas);
-        self.pool = Some(pool);
+        self.pool = Some((pool, made_for));
         match &self.fractional {
             Some((_, viewport)) if fractional => {
                 surface.set_buffer_scale(1);
