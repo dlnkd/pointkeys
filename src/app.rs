@@ -28,7 +28,7 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
+        pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
         relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
         touch::TouchHandler,
     },
@@ -164,6 +164,8 @@ pub struct App {
     unconfirmed: Unconfirmed,
     /// The config changed and is saved after the current events (not mid-drag).
     config_dirty: bool,
+    /// Scrolling over the grip that hasn't added up to a percent of opacity yet.
+    opacity_rest: f32,
     /// A margin change is in flight; positions until KWin confirms it may be stale.
     move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -519,6 +521,7 @@ pub fn run(mode: Mode) -> bool {
         learned_save_pending: false,
         unconfirmed: Unconfirmed::default(),
         config_dirty: false,
+        opacity_rest: 0.0,
         move_sync_pending: false,
         keyboard: None,
         pointer_pos: (0.0, 0.0),
@@ -1530,7 +1533,8 @@ impl App {
             } else if hovered && !empty_suggestion && !keep_fill {
                 fill = p.key_hover;
             }
-            self.renderer.fill_round_rect(pixmap, x, y, w, h, 6.0 * f, fill);
+            // The key fades with the panel. Its label stays solid, to be readable.
+            self.renderer.replace_round_rect(pixmap, x, y, w, h, 6.0 * f, Rgba(fill.0, fill.1, fill.2, alpha));
             if locked_outline {
                 // Locked modifier: a bright ring inside the key.
                 let inset = 2.0 * f;
@@ -1791,6 +1795,31 @@ impl App {
         }
         self.pressed = None;
         self.dirty = true;
+    }
+
+    /// Scrolling over the move grip changes the opacity: up for more, 5% for
+    /// each notch of the wheel.
+    fn on_scroll(&mut self, scroll: &AxisScroll) {
+        if self.hover != Some(Target::Move) || self.drag.is_some() {
+            return;
+        }
+        let notches = if scroll.value120 != 0 {
+            scroll.value120 as f32 / 120.0
+        } else if scroll.discrete != 0 {
+            scroll.discrete as f32
+        } else {
+            // A touchpad. KWin sends 15 for a wheel's notch.
+            scroll.absolute as f32 / 15.0
+        };
+        // Scrolling down is positive. With natural scrolling that is the wheel
+        // turning up, but a level should follow the wheel.
+        let up = if scroll.relative_direction == Some(wl_pointer::AxisRelativeDirection::Inverted) { notches } else { -notches };
+        let before = self.config.opacity;
+        self.opacity_rest = self.config.change_opacity(self.opacity_rest + up * 5.0);
+        if self.config.opacity != before {
+            self.config_dirty = true;
+            self.dirty = true;
+        }
     }
 
     fn on_motion(&mut self) {
@@ -2107,7 +2136,7 @@ impl PointerHandler for App {
                     self.on_press(button);
                 }
                 PointerEventKind::Release { .. } => self.on_release(),
-                PointerEventKind::Axis { .. } => {}
+                PointerEventKind::Axis { vertical, .. } => self.on_scroll(&vertical),
             }
         }
     }

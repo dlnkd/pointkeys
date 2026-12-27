@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fontdue::{Font, FontSettings, Metrics};
-use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect, Transform};
+use tiny_skia::{BlendMode, FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
@@ -259,6 +259,18 @@ impl Renderer {
     pub fn fill_round_rect(&self, pixmap: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
         let Some(path) = round_rect(x, y, w, h, r) else { return };
         let mut paint = Paint::default();
+        paint.set_color_rgba8(color.0, color.1, color.2, color.3);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// Like `fill_round_rect`, but replaces what is below instead of covering
+    /// it: a see-through key on a see-through panel lets as much through as
+    /// the panel beside it.
+    #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
+    pub fn replace_round_rect(&self, pixmap: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
+        let Some(path) = round_rect(x, y, w, h, r) else { return };
+        let mut paint = Paint { blend_mode: BlendMode::Source, ..Default::default() };
         paint.set_color_rgba8(color.0, color.1, color.2, color.3);
         paint.anti_alias = true;
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);

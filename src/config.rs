@@ -49,6 +49,10 @@ pub struct Config {
     pub start_visible: bool,
 }
 
+/// Below this, the letters are hard to read over a window as light (or, with
+/// a light theme, as dark) as they are.
+const MIN_OPACITY: f32 = 0.5;
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -56,7 +60,7 @@ impl Default for Config {
             y: 45,
             width: 936,
             height: 343,
-            opacity: 0.88,
+            opacity: 0.95,
             suggestions: true,
             learning: true,
             function_row: false,
@@ -149,7 +153,7 @@ impl Config {
                 "y" => config.y = value.parse().unwrap_or(config.y),
                 "width" => config.width = value.parse().unwrap_or(config.width),
                 "height" => config.height = value.parse().unwrap_or(config.height),
-                "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(0.3, 1.0),
+                "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(MIN_OPACITY, 1.0),
                 "suggestions" => config.suggestions = value == "true",
                 "learning" => config.learning = value == "true",
                 "function_row" => config.function_row = value == "true",
@@ -160,6 +164,15 @@ impl Config {
             }
         }
         config
+    }
+
+    /// Change the opacity by `percent`, in whole percents. Returns the part of
+    /// a percent left over, for the next call: a high-resolution wheel sends
+    /// many small steps.
+    pub fn change_opacity(&mut self, percent: f32) -> f32 {
+        let whole = percent.trunc();
+        self.opacity = (((self.opacity * 100.0).round() + whole) / 100.0).clamp(MIN_OPACITY, 1.0);
+        percent - whole
     }
 
     pub fn save(&self) {
@@ -193,6 +206,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn opacity_changes_in_whole_percents_and_keeps_the_rest() {
+        let mut config = Config::default();
+        assert_eq!(config.change_opacity(-5.0), 0.0);
+        assert_eq!(config.opacity, 0.9);
+        // Eight steps of an eighth of a notch make one notch.
+        let rest = (0..8).fold(0.0, |rest, _| config.change_opacity(rest + 5.0 / 8.0));
+        assert_eq!((config.opacity, rest), (0.95, 0.0));
+        config.change_opacity(50.0);
+        assert_eq!(config.opacity, 1.0);
+        config.change_opacity(-500.0);
+        assert_eq!(config.opacity, MIN_OPACITY);
     }
 
     #[test]

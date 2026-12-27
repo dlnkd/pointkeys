@@ -69,7 +69,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only PointKeys' required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, seat=7):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/pointkeys"
@@ -102,7 +102,7 @@ class Display:
             "wl_compositor": 4,
             "wl_shm": 1,
             "zwlr_layer_shell_v1": 4,
-            "wl_seat": 7,
+            "wl_seat": seat,
             "org_kde_kwin_fake_input": 4,
         }
         self.globals["zwp_input_method_v1"] = 1
@@ -385,6 +385,26 @@ class Display:
             self.entered = True
         self.send("wl_pointer", 2, 25, x, y)
         self.send("wl_pointer", 5)
+
+    def scroll(self, key, notches, natural=False):
+        """Turn the wheel over a key; down is positive. A seat from version 8
+        reports 120ths of a notch, an older one whole notches."""
+        self.point(*self.pos(key))
+        if self.globals["wl_seat"] >= 9:
+            self.send("wl_pointer", 10, 0, int(natural))
+        if self.globals["wl_seat"] >= 8:
+            self.send("wl_pointer", 9, 0, round(notches * 120))
+        else:
+            self.send("wl_pointer", 8, 0, notches)
+        self.send("wl_pointer", 4, 70, 0, round(notches * 15 * 256))
+        self.send("wl_pointer", 5)
+        self.run(0.08)
+
+    def alpha(self, key):
+        """The alpha near a key's bottom left corner, clear of its label."""
+        x, y = (v // 256 for v in self.pos(key))
+        w, h, stride, data = self.image
+        return data[(y + 14) * stride + (x - 14) * 4 + 3]
 
     def press_again(self):
         """Press and release with no movement: a button event has no position."""
@@ -1396,6 +1416,32 @@ def run_checks(binary, data):
             if process.poll() is None:
                 process.kill()
             check(f"Started by hand, {case}", (writes(), received, process.wait()), expected)
+
+    def opacity(t):
+        config = (t.home / ".config/pointkeys/config").read_text()
+        return next((line.split(" = ")[1] for line in config.splitlines() if line.startswith("opacity")), None)
+
+    # Scrolling over the move grip changes the opacity of the panel and keys.
+    for seat in (7, 8, 9):
+        with app(seat=seat, config="opacity = 0.9\n") as t:
+            t.scroll("w", 2)
+            check(f"Scroll over a key, seat {seat}", (opacity(t), t.alpha("w")), ("0.9", 229))
+            t.scroll("grip", 2)
+            check(f"Scroll down over the grip, seat {seat}", (opacity(t), t.alpha("w")), ("0.8", 204))
+            t.scroll("grip", -1)
+            check(f"Scroll up over the grip, seat {seat}", (opacity(t), t.alpha("w")), ("0.85", 216))
+            if seat >= 8:
+                for _ in range(8):
+                    t.scroll("grip", 1 / 8)
+                check(f"High-resolution wheel, seat {seat}", opacity(t), "0.8")
+            if seat >= 9:
+                t.scroll("grip", 1, natural=True)
+                check("Natural scrolling follows the wheel", opacity(t), "0.85")
+            t.scroll("grip", 40)
+            check(f"Lowest opacity, seat {seat}", (opacity(t), t.alpha("w")), ("0.5", 127))
+            t.scroll("grip", -40)
+            check(f"Highest opacity, seat {seat}", (opacity(t), t.alpha("w")), ("1", 255))
+            check(f"Scrolling types nothing, seat {seat}", t.events, [])
 
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
     check("--version", (version.returncode, version.stdout[:10]), (0, "pointkeys "))

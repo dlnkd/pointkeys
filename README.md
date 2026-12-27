@@ -64,6 +64,7 @@ Choose another under **Theme** in the tray menu. **Match system theme** uses you
 | Undo a misclick on the number row | The number row is right below the suggestions. If you hit a number or symbol key instead of a suggestion, press Backspace right after it: the suggestions come back, for the word you were typing or for the next word. |
 | Accept a next word | After a word and a space, click one of the words in the strip. It types the word and a space, like a suggestion. Punctuation, Enter or Backspace clears the strip. |
 | Move the keyboard | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or drag anywhere with the middle mouse button. |
+| Make it more or less see-through | Scroll over the dotted grip (top right): up for more solid, down for more see-through, 5% for each notch of the wheel and from 50% to 100%. The letters stay solid. This needs a mouse or touchpad; without one, set `opacity` in the settings file, from `0.5` to `1`, while PointKeys isn't running. |
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and the keys stay square. To resize freely, drag the grip with the right mouse button. |
 | Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `pointkeys --toggle`. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
