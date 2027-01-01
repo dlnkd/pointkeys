@@ -16,17 +16,77 @@ use std::path::PathBuf;
 /// already typed.
 const MIN_CLICKS_SAVED: usize = 1;
 
+/// The words of `words.txt`, in the order of their keys (see `key_chars`).
+/// There are 36,000, so they share one string: as strings of their own they
+/// take three times the memory.
+#[derive(Default)]
+struct Words {
+    /// The display form of each word, e.g. "don't", "I'm", "John", one after another.
+    forms: String,
+    entries: Vec<Word>,
+}
+
 struct Word {
-    /// Lowercase, apostrophes removed: what typed prefixes are matched against.
-    key: String,
-    /// Display form, e.g. "don't", "I'm", "John".
-    form: String,
+    /// Where its form ends in `Words::forms`. It starts where the one before ends.
+    end: u32,
     base: f32,
 }
 
-/// A word that often comes next, from `next.txt`.
+impl Words {
+    fn parse(text: &str) -> Words {
+        let mut list: Vec<(&str, f32)> = text
+            .lines()
+            .filter_map(|line| {
+                let (form, count) = line.split_once(' ')?;
+                let count: f32 = count.trim().parse().ok()?;
+                Some((form, count.max(1.0).ln()))
+            })
+            .collect();
+        list.sort_by_cached_key(|(form, _)| key_of(form));
+        let mut words =
+            Words { forms: String::with_capacity(list.iter().map(|(form, _)| form.len()).sum()), entries: Vec::with_capacity(list.len()) };
+        for (form, base) in list {
+            words.forms.push_str(form);
+            words.entries.push(Word { end: words.forms.len() as u32, base });
+        }
+        words
+    }
+
+    fn form(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.entries[i - 1].end };
+        &self.forms[start as usize..self.entries[i].end as usize]
+    }
+
+    /// The first word whose key isn't before `key`: where the words that
+    /// start with `key` are, if there are any.
+    fn position(&self, key: &str) -> usize {
+        let (mut low, mut high) = (0, self.entries.len());
+        while low < high {
+            let middle = low.midpoint(high);
+            if key_chars(self.form(middle)).lt(key.chars()) { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+
+    /// The first word spelled like `word` without apostrophes: "im" -> "I'm".
+    fn find_key(&self, word: &str) -> Option<usize> {
+        let key = key_of(word);
+        let i = self.position(&key);
+        (i < self.entries.len() && key_chars(self.form(i)).eq(key.chars())).then_some(i)
+    }
+
+    /// The entry for `word`, ignoring case.
+    fn find(&self, word: &str) -> Option<usize> {
+        let key = key_of(word);
+        (self.position(&key)..self.entries.len())
+            .take_while(|&i| key_chars(self.form(i)).eq(key.chars()))
+            .find(|&i| self.form(i) == word || self.form(i).to_lowercase() == word.to_lowercase())
+    }
+}
+
+/// A word that often comes next, from `next.txt`. Both words are indexes into `Words`.
 struct Next {
-    /// Index into `Predictor::words`.
+    after: u32,
     word: u32,
     base: f32,
 }
@@ -44,9 +104,9 @@ pub struct Paths {
 }
 
 pub struct Predictor {
-    words: Vec<Word>,
-    /// Keyed by index into `words`, so each word is stored once.
-    next: HashMap<u32, Vec<Next>>,
+    words: Words,
+    /// Sorted by the word they come after.
+    next: Vec<Next>,
     learned: HashMap<String, u32>,
     /// Word -> words you typed after it -> count, in dictionary spelling.
     learned_next: HashMap<String, HashMap<String, u32>>,
@@ -56,12 +116,18 @@ pub struct Predictor {
     dirty: bool,
 }
 
-fn key_of(word: &str) -> String {
-    word.chars().filter(|c| *c != '\'').flat_map(char::to_lowercase).collect()
+/// The key of a word, which typed prefixes are matched against: lowercase,
+/// apostrophes removed.
+fn key_chars(word: &str) -> impl Iterator<Item = char> {
+    word.chars().filter(|c| *c != '\'').flat_map(char::to_lowercase)
 }
 
-/// Give freed memory back to the system. The word lists are thousands of small
-/// strings, which glibc would otherwise keep for later.
+fn key_of(word: &str) -> String {
+    key_chars(word).collect()
+}
+
+/// Give freed memory back to the system. glibc would otherwise keep what
+/// reading the word lists took for later.
 fn release_free_memory() {
     #[cfg(target_env = "gnu")]
     {
@@ -95,39 +161,28 @@ impl Predictor {
             }
         }
 
-        Predictor { words: Vec::new(), next: HashMap::new(), learned, learned_next, use_learned: true, paths, dirty: false }
+        Predictor { words: Words::default(), next: Vec::new(), learned, learned_next, use_learned: true, paths, dirty: false }
     }
 
     /// Read `words.txt` and `next.txt`, unless they are already loaded.
     pub fn load_dictionary(&mut self) {
-        if !self.words.is_empty() {
+        if !self.words.entries.is_empty() {
             return;
         }
-        let path = self.paths.words.as_ref();
-        self.words = path
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let (form, count) = line.split_once(' ')?;
-                let count: f32 = count.trim().parse().ok()?;
-                Some(Word { key: key_of(form), form: form.to_string(), base: count.max(1.0).ln() })
-            })
-            .collect();
-        if self.words.is_empty() {
+        let text = self.paths.words.as_ref().and_then(|path| fs::read_to_string(path).ok());
+        self.words = Words::parse(&text.unwrap_or_default());
+        if self.words.entries.is_empty() {
             eprintln!("pointkeys: no words.txt found; suggestions disabled");
         }
-        self.words.sort_by(|a, b| a.key.cmp(&b.key));
         self.load_next();
-        // Reading the files leaves gaps, up to 3 MB when loading them again.
         release_free_memory();
     }
 
     /// Free the word lists while suggestions are off. What was learned stays,
     /// so it can still be saved or forgotten.
     pub fn unload_dictionary(&mut self) {
-        self.words = Vec::new();
-        self.next = HashMap::new();
+        self.words = Words::default();
+        self.next = Vec::new();
         release_free_memory();
     }
 
@@ -136,37 +191,15 @@ impl Predictor {
         let Some(text) = self.paths.next.as_ref().and_then(|path| fs::read_to_string(path).ok()) else { return };
         for line in text.lines() {
             let mut fields = line.split(' ');
-            let Some(first) = fields.next().and_then(|w| self.find(w)) else { continue };
-            let next: Vec<Next> = fields
-                .filter_map(|field| {
-                    let (word, count) = field.rsplit_once(':')?;
-                    let count: f32 = count.parse().ok()?;
-                    Some(Next { word: self.find(word)? as u32, base: count.max(1.0).ln() })
-                })
-                .collect();
-            if !next.is_empty() {
-                self.next.insert(first as u32, next);
-            }
+            let Some(first) = fields.next().and_then(|w| self.words.find(w)) else { continue };
+            self.next.extend(fields.filter_map(|field| {
+                let (word, count) = field.rsplit_once(':')?;
+                let count: f32 = count.parse().ok()?;
+                Some(Next { after: first as u32, word: self.words.find(word)? as u32, base: count.max(1.0).ln() })
+            }));
         }
-    }
-
-    /// The first dictionary entry spelled like `word` without apostrophes:
-    /// "im" -> "I'm".
-    fn find_key(&self, word: &str) -> Option<usize> {
-        let key = key_of(word);
-        let i = self.words.partition_point(|w| w.key.as_str() < key.as_str());
-        (self.words.get(i)?.key == key).then_some(i)
-    }
-
-    /// The dictionary entry for `word`, ignoring case.
-    fn find(&self, word: &str) -> Option<usize> {
-        let key = key_of(word);
-        let start = self.words.partition_point(|w| w.key.as_str() < key.as_str());
-        self.words[start..]
-            .iter()
-            .take_while(|w| w.key == key)
-            .position(|w| w.form == word || w.form.to_lowercase() == word.to_lowercase())
-            .map(|i| start + i)
+        self.next.sort_by_key(|next| next.after);
+        self.next.shrink_to_fit();
     }
 
     /// Rank with learned words and pairs (on), or with the built-in
@@ -175,9 +208,9 @@ impl Predictor {
         self.use_learned = on;
     }
 
-    fn score(&self, word: &Word) -> f32 {
-        let used = if self.use_learned { self.learned.get(&word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
-        word.base + 4.0 * (1.0 + used).ln()
+    fn score(&self, i: usize) -> f32 {
+        let used = if self.use_learned { self.learned.get(self.words.form(i)).copied().unwrap_or(0) as f32 } else { 0.0 };
+        self.words.entries[i].base + 4.0 * (1.0 + used).ln()
     }
 
     /// Up to `limit` completions of `typed`, best first, matching its case.
@@ -189,12 +222,13 @@ impl Predictor {
             return Vec::new();
         }
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
-        let start = self.words.partition_point(|w| w.key.as_str() < key.as_str());
-        let mut matches: Vec<(String, Option<f32>, f32)> = self.words[start..]
-            .iter()
-            .enumerate()
-            .take_while(|(_, w)| w.key.starts_with(&key))
-            .map(|(i, w)| (match_case(typed, &w.form), next.get(&(start + i)).copied(), self.score(w)))
+        let starts_with_key = |i: &usize| {
+            let mut chars = key_chars(self.words.form(*i));
+            key.chars().all(|c| chars.next() == Some(c))
+        };
+        let mut matches: Vec<(String, Option<f32>, f32)> = (self.words.position(&key)..self.words.entries.len())
+            .take_while(starts_with_key)
+            .map(|i| (match_case(typed, self.words.form(i)), next.get(&i).copied(), self.score(i)))
             .filter(|(shown, _, _)| clicks_saved(typed, shown) >= MIN_CLICKS_SAVED)
             .collect();
         // None sorts below Some, so likely next words come first.
@@ -217,20 +251,21 @@ impl Predictor {
     pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
         let mut ranked: Vec<(usize, f32)> = self.next_scores(previous).into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranked.into_iter().take(limit).map(|(i, _)| self.words[i].form.clone()).collect()
+        ranked.into_iter().take(limit).map(|(i, _)| self.words.form(i).to_string()).collect()
     }
 
     /// Words likely to follow `previous` (index into `words` -> score):
     /// common next words, boosted by the ones you type after it.
     fn next_scores(&self, previous: &str) -> HashMap<usize, f32> {
         let mut scores: HashMap<usize, f32> = HashMap::new();
-        let Some(prev) = self.find(previous).or_else(|| self.find_key(previous)) else { return scores };
-        for next in self.next.get(&(prev as u32)).into_iter().flatten() {
+        let Some(prev) = self.words.find(previous).or_else(|| self.words.find_key(previous)) else { return scores };
+        let start = self.next.partition_point(|next| next.after < prev as u32);
+        for next in self.next[start..].iter().take_while(|next| next.after == prev as u32) {
             scores.insert(next.word as usize, next.base);
         }
-        let learned = if self.use_learned { self.learned_next.get(&self.words[prev].form) } else { None };
+        let learned = if self.use_learned { self.learned_next.get(self.words.form(prev)) } else { None };
         for (word, &count) in learned.into_iter().flatten() {
-            if let Some(i) = self.find(word) {
+            if let Some(i) = self.words.find(word) {
                 *scores.entry(i).or_insert(0.0) += 4.0 * (1.0 + count as f32).ln();
             }
         }
@@ -239,8 +274,8 @@ impl Predictor {
 
     /// Note that `word` was used, if it is a dictionary word.
     pub fn learn(&mut self, word: &str) {
-        if let Some(i) = self.find(word) {
-            *self.learned.entry(self.words[i].form.clone()).or_insert(0) += 1;
+        if let Some(i) = self.words.find(word) {
+            *self.learned.entry(self.words.form(i).to_string()).or_insert(0) += 1;
             self.dirty = true;
         }
     }
@@ -248,8 +283,8 @@ impl Predictor {
     /// Note that `word` was typed right after `previous`, if both are
     /// dictionary words.
     pub fn learn_pair(&mut self, previous: &str, word: &str) {
-        if let (Some(a), Some(b)) = (self.find(previous), self.find(word)) {
-            let (a, b) = (self.words[a].form.clone(), self.words[b].form.clone());
+        if let (Some(a), Some(b)) = (self.words.find(previous), self.words.find(word)) {
+            let (a, b) = (self.words.form(a).to_string(), self.words.form(b).to_string());
             *self.learned_next.entry(a).or_default().entry(b).or_insert(0) += 1;
             self.dirty = true;
         }
@@ -438,7 +473,7 @@ mod tests {
         let slurs: Vec<&str> = SLURS.split_whitespace().collect();
         assert_eq!(slurs.len(), 56);
         for slur in &slurs {
-            assert!(p.find(slur).is_none(), "{slur} is in words.txt");
+            assert!(p.words.find(slur).is_none(), "{slur} is in words.txt");
         }
         let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
         for line in fs::read_to_string(data.join("next.txt")).unwrap().lines() {
