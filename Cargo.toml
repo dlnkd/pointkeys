@@ -9,17 +9,20 @@ repository = "https://github.com/dlnkd/pointkeys"
 
 [dependencies]
 evdev = "0.13.2"
-fontdue = "0.9.5"
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 shlex = "2.0.1"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
-ttf-parser = { version = "0.25.1", default-features = false }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 xkbcommon = "0.9.0"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[dev-dependencies]
+# Only to check in the tests how text is drawn.
+fontdue = "0.9.5"
 
 [profile.release]
 opt-level = 3

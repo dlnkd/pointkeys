@@ -1,10 +1,9 @@
-//! Drawing: rounded rectangles via tiny-skia, text via fontdue. A character
-//! that the interface font lacks is drawn from another font's outline.
+//! Drawing with tiny-skia: rounded rectangles, and text from the outlines in
+//! the interface font, or in another font for a character that it lacks.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{BlendMode, FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,7 +18,7 @@ pub struct Renderer {
     font: Option<Font>,
     /// Fonts for the characters that `font` lacks, and which of them has
     /// each such character, if any (see `other_font`).
-    others: Vec<OtherFont>,
+    others: Vec<Font>,
     other_for: HashMap<char, Option<usize>>,
     glyphs: HashMap<(char, u32), (Metrics, Vec<u8>)>,
     glyph_bytes: usize,
@@ -102,18 +101,28 @@ fn shrunk(image: &Pixmap, size: u32) -> Option<Pixmap> {
     Some(small)
 }
 
-/// A font file that fontdue hasn't loaded. It would read every glyph, which
-/// takes 20 MB of memory for DejaVu Sans and 320 MB for Noto Sans CJK, for
-/// the letters of one keyboard layout. This draws them one at a time, from
-/// their outlines.
-struct OtherFont {
+/// Where a glyph's bitmap goes from the pen on the baseline, in pixels: its
+/// left and bottom edge, with y going up. And how far the pen moves on.
+#[derive(Clone, Copy, Debug, Default)]
+struct Metrics {
+    xmin: i32,
+    ymin: i32,
+    width: usize,
+    height: usize,
+    advance_width: f32,
+}
+
+/// A font file. Glyphs are drawn one at a time, from their outlines: a
+/// keyboard shows about 150 of them, and a library that prepares every glyph
+/// of a font takes 10 MB of memory for Noto Sans and 320 MB for Noto Sans CJK.
+struct Font {
     path: PathBuf,
     /// Which font of a collection (.ttc).
     index: u32,
     data: Vec<u8>,
 }
 
-impl OtherFont {
+impl Font {
     fn face(&self) -> Option<ttf_parser::Face<'_>> {
         ttf_parser::Face::parse(&self.data, self.index).ok()
     }
@@ -122,12 +131,18 @@ impl OtherFont {
         self.face().is_some_and(|face| face.glyph_index(ch).is_some())
     }
 
-    /// What fontdue's `rasterize` gives for the interface font: where the
-    /// bitmap goes from the pen on the baseline, and how much of each pixel
-    /// the glyph covers.
+    /// How far the font goes above and below (negative) the baseline.
+    fn ascent_and_descent(&self, px: f32) -> Option<(f32, f32)> {
+        let face = self.face()?;
+        let scale = px / f32::from(face.units_per_em());
+        Some((f32::from(face.ascender()) * scale, f32::from(face.descender()) * scale))
+    }
+
+    /// Where the bitmap of `ch` goes, and how much of each pixel the glyph
+    /// covers. A character that the font lacks gives its empty box.
     fn glyph(&self, ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
         let face = self.face()?;
-        let id = face.glyph_index(ch)?;
+        let id = face.glyph_index(ch).unwrap_or(ttf_parser::GlyphId(0));
         let scale = px / f32::from(face.units_per_em());
         let advance_width = f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
         let mut outline = Outline(PathBuilder::new());
@@ -155,7 +170,7 @@ impl OtherFont {
                 (rows.flatten().map(|&c| usize::from(c)).sum::<usize>() / (FINER * FINER)) as u8
             })
             .collect();
-        let metrics = Metrics { xmin: xmin as i32, ymin: ymin as i32, width, height, advance_width, ..Metrics::default() };
+        let metrics = Metrics { xmin: xmin as i32, ymin: ymin as i32, width, height, advance_width };
         Some((metrics, coverage))
     }
 }
@@ -184,7 +199,7 @@ impl ttf_parser::OutlineBuilder for Outline {
 /// A font that has `ch`, other than those in `tried`. Fontconfig lists the
 /// fonts that have a character first, in the order it prefers them for the
 /// interface, so if none of the first few has it, none does.
-fn find_font_with(ch: char, tried: &[OtherFont]) -> Option<OtherFont> {
+fn find_font_with(ch: char, tried: &[Font]) -> Option<Font> {
     let pattern = format!("sans-serif:weight=medium:charset={:x}", u32::from(ch));
     let list = std::process::Command::new("fc-match").args(["-s", "-f", "%{file}\t%{index}\n", &pattern]).output().ok()?;
     String::from_utf8(list.stdout).ok()?.lines().take(4).find_map(|line| {
@@ -194,7 +209,7 @@ fn find_font_with(ch: char, tried: &[OtherFont]) -> Option<OtherFont> {
         if tried.iter().any(|font| font.path == path && font.index == index) {
             return None;
         }
-        let font = OtherFont { data: std::fs::read(&path).ok()?, path, index };
+        let font = Font { data: std::fs::read(&path).ok()?, path, index };
         font.has(ch).then_some(font)
     })
 }
@@ -204,7 +219,7 @@ fn find_font_with(ch: char, tried: &[OtherFont]) -> Option<OtherFont> {
 const MANY_GLYPHS: u16 = 10_000;
 
 /// Try the system's preferred UI fonts in order. A readable font file
-/// may still use a format that fontdue cannot decode.
+/// may still have no outlines, only bitmaps.
 fn find_font() -> Option<Font> {
     let paths = std::process::Command::new("fc-match")
         .args(["-s", "-f", "%{file}\n", "sans-serif:weight=medium"])
@@ -220,26 +235,27 @@ fn find_font() -> Option<Font> {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
     // A system set to Chinese, Japanese or Korean lists its own font first,
-    // and that has the Latin letters too. But fontdue reads every glyph of a
-    // font: Noto Sans CJK's 65,000 take 320 MB of memory and half a second.
-    // Keep such a font for when no other will do: what it alone has is drawn
-    // from its outlines (see `OtherFont`).
+    // and that has the Latin letters too. But the whole file is kept in
+    // memory, and Noto Sans CJK's is about 20 MB. Keep such a font for when no
+    // other will do: what it alone has is found when a key needs it (see
+    // `other_font`).
     let mut large = None;
     for path in paths.lines().chain(fallbacks) {
-        let Ok(bytes) = std::fs::read(path) else { continue };
-        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
+        let Ok(data) = std::fs::read(path) else { continue };
+        let font = Font { path: path.into(), index: 0, data };
+        let Some(face) = font.face() else { continue };
         // After the first match, fontconfig's list goes on to fonts for other
         // scripts (Noto Sans Arabic has digits but no letters): skip those.
-        if !"aA".chars().all(|c| face.glyph_index(c).is_some()) {
+        let drawable = |c| face.glyph_index(c).is_some_and(|id| face.glyph_bounding_box(id).is_some());
+        if !"aA".chars().all(drawable) {
             continue;
         }
-        if face.number_of_glyphs() > MANY_GLYPHS {
-            large.get_or_insert(bytes);
-        } else if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+        if face.number_of_glyphs() <= MANY_GLYPHS {
             return Some(font);
         }
+        large.get_or_insert(font);
     }
-    Font::from_bytes(large?, FontSettings::default()).ok()
+    large
 }
 
 impl Renderer {
@@ -252,7 +268,7 @@ impl Renderer {
     }
 
     pub fn has_glyph(&self, ch: char) -> bool {
-        self.font.as_ref().is_some_and(|f| f.lookup_glyph_index(ch) != 0)
+        self.font.as_ref().is_some_and(|font| font.has(ch))
     }
 
     #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
@@ -327,8 +343,8 @@ impl Renderer {
         if width > max_w && width > 0.0 {
             px = (px * max_w / width).max(6.0);
         }
-        let line = self.font.as_ref().and_then(|font| font.horizontal_line_metrics(px));
-        let (ascent, descent) = line.map_or((px * 0.8, -px * 0.2), |l| (l.ascent, l.descent));
+        let line = self.font.as_ref().and_then(|font| font.ascent_and_descent(px));
+        let (ascent, descent) = line.unwrap_or((px * 0.8, -px * 0.2));
         let baseline = cy + (ascent + descent) / 2.0;
         let mut pen_x = cx - self.text_width(text, px) / 2.0;
         for ch in text.chars() {
@@ -363,14 +379,10 @@ impl Renderer {
     fn glyph(&mut self, ch: char, px: f32) -> &(Metrics, Vec<u8>) {
         let key = (ch, (px * 4.0).round() as u32);
         if !self.glyphs.contains_key(&key) {
-            let missing = self.font.as_ref().is_some_and(|font| font.lookup_glyph_index(ch) == 0);
-            let other = if missing { self.other_font(ch).and_then(|i| self.others[i].glyph(ch, px)) } else { None };
-            let glyph = match (other, self.font.as_ref()) {
-                (Some(glyph), _) => glyph,
-                // If no font has it, this is the interface font's empty box.
-                (None, Some(font)) => font.rasterize(ch, px),
-                (None, None) => (Metrics::default(), Vec::new()),
-            };
+            // If no font has it, this is the interface font's empty box.
+            let other = if self.has_glyph(ch) { None } else { self.other_font(ch) };
+            let font = other.map(|i| &self.others[i]).or(self.font.as_ref());
+            let glyph = font.and_then(|font| font.glyph(ch, px)).unwrap_or_default();
             // Full: start over. What the next frames draw is rasterized again,
             // which takes well under a millisecond.
             if self.glyph_bytes + glyph.1.len() > GLYPH_CACHE_BYTES {
@@ -446,9 +458,9 @@ pub fn rgba_to_argb(buf: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    /// An outline has to come out where and as heavy as fontdue draws the
-    /// same glyph, or a letter from another font would sit off its key's
-    /// centre. Checked wherever there is a font to check it with.
+    /// An outline has to come out where and as heavy as fontdue, a library
+    /// for drawing text, draws the same glyph, or labels would sit off the
+    /// centre of their keys. Checked wherever there is a font to check it with.
     #[test]
     fn an_outline_is_drawn_like_fontdue_draws_it() {
         // fc-match may put an unsupported face first. Try the rest of
@@ -460,7 +472,7 @@ mod tests {
             let face = ttf_parser::Face::parse(&data, 0).ok()?;
             face.glyph_index('a')?;
             let font = fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()).ok()?;
-            Some((font, super::OtherFont { path: path.into(), index: 0, data }))
+            Some((font, super::Font { path: path.into(), index: 0, data }))
         }) else {
             eprintln!("No suitable installed font for the outline comparison");
             return;
@@ -476,8 +488,10 @@ mod tests {
                 let at = format!("{ch:?} at {px} px: {ours:?}, fontdue {theirs:?}");
                 assert!((ours.advance_width - theirs.advance_width).abs() < 0.01, "{at}");
                 // The same edges, to the pixel that each rounds them to.
-                let edges = |m: &fontdue::Metrics| [m.xmin, m.xmin + m.width as i32, m.ymin, m.ymin + m.height as i32];
-                assert!(edges(&ours).iter().zip(edges(&theirs)).all(|(a, b)| (a - b).abs() <= 1), "{at}");
+                let edges = |xmin: i32, ymin: i32, width: usize, height: usize| [xmin, xmin + width as i32, ymin, ymin + height as i32];
+                let our_edges = edges(ours.xmin, ours.ymin, ours.width, ours.height);
+                let their_edges = edges(theirs.xmin, theirs.ymin, theirs.width, theirs.height);
+                assert!(our_edges.iter().zip(their_edges).all(|(a, b)| (a - b).abs() <= 1), "{at}");
                 assert_eq!(our_bitmap.len(), ours.width * ours.height, "{at}");
                 let (a, b) = (ink(&our_bitmap), ink(&their_bitmap));
                 assert!((a - b).abs() <= 0.5 + b * 0.04, "{a} and {b} pixels of ink for {at}");
