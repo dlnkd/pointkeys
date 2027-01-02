@@ -813,13 +813,7 @@ impl App {
     fn create_lock_panel(&mut self, output: wl_output::WlOutput) {
         let Some(input_panel) = self.input_panel.clone() else { return };
         self.lock_size = self.size_for_lock_screen(&output);
-        let surface = self.compositor.create_surface(&self.qh);
-        if let (Some(manager), Some(viewporter)) = (&self.fractional_manager, &self.viewporter) {
-            self.fractional = Some((
-                manager.get_fractional_scale(&surface, &self.qh, ProtocolData),
-                viewporter.get_viewport(&surface, &self.qh, ProtocolData),
-            ));
-        }
+        let surface = self.create_surface();
         let panel = input_panel.get_input_panel_surface(&surface, &self.qh, ProtocolData);
         panel.set_toplevel(&output, zwp_input_panel_surface_v1::Position::CenterBottom as u32);
         self.lock_panel = Some((surface, panel));
@@ -887,13 +881,7 @@ impl App {
             return;
         }
         self.fit_to_output();
-        let surface = self.compositor.create_surface(&self.qh);
-        if let (Some(manager), Some(viewporter)) = (&self.fractional_manager, &self.viewporter) {
-            self.fractional = Some((
-                manager.get_fractional_scale(&surface, &self.qh, ProtocolData),
-                viewporter.get_viewport(&surface, &self.qh, ProtocolData),
-            ));
-        }
+        let surface = self.create_surface();
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("pointkeys"), None);
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_exclusive_zone(-1);
@@ -920,6 +908,23 @@ impl App {
             layer.set_layer(Layer::Overlay);
             layer.commit();
         }
+    }
+
+    /// A surface to draw the keyboard on, at 100% until KWin says otherwise.
+    /// KWin reports a new surface's scale only if it isn't 100%. Without
+    /// starting over, a keyboard last shown on a TV at 200% was still drawn at
+    /// 200% on a monitor at 100%, with four times the memory.
+    fn create_surface(&mut self) -> wl_surface::WlSurface {
+        let surface = self.compositor.create_surface(&self.qh);
+        self.scale = 1;
+        self.scale120 = 0;
+        if let (Some(manager), Some(viewporter)) = (&self.fractional_manager, &self.viewporter) {
+            self.fractional = Some((
+                manager.get_fractional_scale(&surface, &self.qh, ProtocolData),
+                viewporter.get_viewport(&surface, &self.qh, ProtocolData),
+            ));
+        }
+        surface
     }
 
     /// Destroy the per-surface scaling objects (before the surface goes).

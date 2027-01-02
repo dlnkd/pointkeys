@@ -1459,6 +1459,24 @@ def run_checks(binary, data):
             check(f"Highest opacity, seat {seat}", (opacity(t), t.alpha("w"), t.panel_alpha()), ("1", 255, 224))
             check(f"Scrolling types nothing, seat {seat}", t.events, [])
 
+    # KWin doesn't report the scale of a new surface that is at 100%. So one
+    # shown at 200% and hidden before the change starts over at 100%.
+    with app(screen=(1920, 1080)) as t:
+        t.send("wl_output", 3, 2)
+        t.send("wl_output", 2)
+        t.send("wl_surface", 0, t.ids["wl_output"])
+        t.run(0.2)
+        check("Drawn at 200%", t.image[:2], (t.size[0] * 2, t.size[1] * 2))
+        t.click("hide")
+        t.send("wl_output", 3, 1)
+        t.send("wl_output", 2)
+        t.run(0.2)
+        t.image = None
+        environment = {"PATH": "/usr/bin:/bin", "HOME": str(t.home), "XDG_RUNTIME_DIR": str(t.home)}
+        subprocess.run([str(binary), "--show"], env=environment, timeout=10, check=True)
+        t.run(0.3)
+        check("Shown again at 100%", t.image and t.image[:2], tuple(t.size))
+
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
     check("--version", (version.returncode, version.stdout[:10]), (0, "pointkeys "))
 
