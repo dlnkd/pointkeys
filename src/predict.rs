@@ -128,7 +128,7 @@ fn key_of(word: &str) -> String {
 
 /// Give freed memory back to the system. glibc would otherwise keep what
 /// reading the word lists took for later.
-fn release_free_memory() {
+pub fn release_free_memory() {
     #[cfg(target_env = "gnu")]
     {
         unsafe extern "C" {

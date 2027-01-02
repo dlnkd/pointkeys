@@ -963,6 +963,8 @@ impl App {
         self.config_dirty = true;
         self.predictor.save();
         self.update_tray();
+        // Most of the time it's hidden: don't hold on to what typing freed.
+        predict::release_free_memory();
     }
 
     /// A text field got focus. With auto-show on, show the keyboard if it's hidden.
